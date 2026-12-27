@@ -113,11 +113,14 @@ Unedited content is read from the original file on demand. A change by another p
 
 ### M0 — Establish the baseline
 
-- [ ] Use Windows 11 x64, stable Rust MSVC, Visual Studio Build Tools and a Windows SDK as the initial development environment. Create the Git repository and a Cargo workspace with `crates/oxied-core` and `crates/oxied-windows`, copy the project files listed in section 2, commit the lockfile and configure Windows CI.
+- [x] Use Windows 11 x64, stable Rust MSVC, Visual Studio Build Tools and a Windows SDK as the initial development environment. Create the Git repository and a Cargo workspace with `crates/oxied-core` and `crates/oxied-windows`, copy the project files listed in section 2, commit the lockfile and configure Windows CI.
 - [ ] Set up the live test framework and the virtual machine runner with one suite that starts `ox.exe`, opens a file and closes it. Every later milestone adds its suites.
-- [ ] Build a native window with a tab strip, menu, editor viewport and status bar. Support opening paths from Explorer, drag and drop and `ox.exe <path>`. Stage the executable as `ox.exe`.
-- [ ] Add timestamps for launch, first visible content, input, paint, cache activity, indexing and save completion. Keep benchmark data local. Generate disposable fixtures with known byte markers. Mark large ones as sparse files explicitly and keep them out of Git.
-- [ ] Run these checks on every change once the workspace exists.
+  *(Done: `common.ps1`, `verify-open.ps1` with 18 checks, `verify-clean.ps1`, `measure.ps1`, `make-fixtures.ps1`. Tabs and status bar are read through `IAccessible`, because the UI Automation client of PowerShell 7 shows nothing inside these controls. **Open:** `run-vm.ps1` is written but has not run; it needs `local\vm.psd1` and the credential files.)*
+- [x] Build a native window with a tab strip, menu, editor viewport and status bar. Support opening paths from Explorer, drag and drop and `ox.exe <path>`. Stage the executable as `ox.exe`.
+  *(Done, with the first bytes of the file as hex, read on a worker. A file that cannot be opened says why in its tab. Colors follow Windows. Every start opens a window of its own; passing files to a running window belongs to the session in M3.)*
+- [x] Add timestamps for launch, first visible content, input, paint, cache activity, indexing and save completion. Keep benchmark data local. Generate disposable fixtures with known byte markers. Mark large ones as sparse files explicitly and keep them out of Git.
+  *(Done for what exists: launch, first paint, first content, input, paint and read, written to the file that `OXIED_TIMINGS` names. Cache, indexing and save get theirs with these features. `huge.bin` has 2 TiB and eight markers and takes less than 1 MB on disk.)*
+- [x] Run these checks on every change once the workspace exists. *(They pass on the development PC. The pipelines are in `.github` and run once the repository is on GitHub.)*
 
 ```powershell
 cargo fmt --all -- --check
@@ -128,9 +131,21 @@ cargo build --release --locked -p oxied-windows
 
 **Exit check.** A clean build opens a file from Explorer as a standard user. The first live suite passes in the virtual machine. Record empty-window launch and memory baselines before adding the document engine.
 
+**Baselines, 27 December 2026** (`measure.ps1`, medians of 20 warm launches, i9-13980HX, Windows build 26300, release build; paint time in a maximized window of 3440 × 1160 pixels):
+
+| Direct2D draws with | Start to empty window | Private memory, empty | With a small file | One full paint, median / 95 % |
+|---|---|---|---|---|
+| The processor (chosen) | 157 ms | 23 MB | 41 MB | 8.4 / 15.1 ms |
+| The graphics card | 230 ms | 91 MB | 91 MB | 2.8 / 3.3 ms |
+
+Only drawing with the processor meets the targets for launch and memory. A full paint is then too slow for 120 Hz (8.3 ms) in a large window. Decide in M1 with real scrolling: move the unchanged rows and paint only the new ones, or change to the graphics card when scrolling starts.
+
+**State of the exit check.** Met on the development PC: a clean build, files opened as a standard user by command line and by simulated drops, and the live suite. Open: the live suite in the virtual machine, and "Open with" in Explorer by hand.
+
 ### M1 — Read a huge file before indexing it
 
 - [ ] Implement a read-only source, cancelable page requests, cache eviction and revision-tagged responses. Run all potentially blocking I/O off the UI thread.
+- [ ] Decide how Direct2D draws, see the baselines in M0. Measure scrolling in a maximized window.
 - [ ] Draw offsets, hexadecimal bytes and a character gutter. Add configurable row width and grouping. Support absolute decimal and hexadecimal offsets, signed relative jumps and end-relative jumps.
 - [ ] Add a plain-text viewport with horizontal scrolling, optional wrapping and incremental line indexing. Lay out a bounded segment of an exceptionally long line. Show byte offset when the line number is still unknown.
 - [ ] Add a text/hex toggle and split view. Suggest hex for likely binary data, with manual override. Show file length, offset, selection size and indexing progress.
