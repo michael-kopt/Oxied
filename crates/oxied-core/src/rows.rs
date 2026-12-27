@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use crate::encoding::{Encoding, decode};
+use crate::encoding::{Encoding, boundary, decode};
 use crate::pages::{Bytes, Miss};
 
 /// Columns of a row when lines do not wrap; a longer line goes on below.
@@ -294,6 +294,9 @@ impl Layout {
     /// Start of the character that has `pos`.
     pub fn character(self, bytes: &dyn Bytes, pos: u64) -> Result<u64, Miss> {
         let pos = self.align(pos.min(bytes.len()));
+        if self.encoding.is_double() {
+            return self.paired(bytes, pos);
+        }
         let unit = self.encoding.unit();
         let most = 4 - unit;
         let low = self.align(pos.saturating_sub(most as u64));
@@ -308,6 +311,38 @@ impl Layout {
             }
         }
         Ok(pos)
+    }
+
+    /// The same where a byte alone does not tell whether it starts one: from
+    /// the last place before it where one does for sure.
+    fn paired(self, bytes: &dyn Bytes, pos: u64) -> Result<u64, Miss> {
+        let mut back = 64;
+        loop {
+            // So far back it hardly matters, but it should be the same place
+            // for everything near.
+            let far = back >= MAX_LINE;
+            let low = match far {
+                true => (pos - pos % MAX_LINE).max(self.start),
+                false => pos.saturating_sub(back).max(self.start),
+            };
+            let count = (pos - low) as usize;
+            let Ok((part, at_end)) = known(window(bytes, low, count + 8))? else {
+                return Ok(pos);
+            };
+            let count = count.min(part.len());
+            let sure = boundary(self.encoding, &part[..count]);
+            let Some(mut at) = sure.or((far || low == self.start).then_some(0)) else {
+                back *= 8;
+                continue;
+            };
+            while let Some((_, n)) = decode(self.encoding, &part, at, at_end) {
+                if at + n > count {
+                    break;
+                }
+                at += n;
+            }
+            return Ok(low + at as u64);
+        }
     }
 
     /// The caret one character on; a CRLF counts as one.

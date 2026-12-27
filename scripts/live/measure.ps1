@@ -1,6 +1,5 @@
-# The baselines of section 5 of the plan. Run with a release build, on a real
-# PC and not in a virtual machine:
-#   pwsh -STA -File scripts\live\measure.ps1 [-Exe <path>] [-Launches 20]
+# The baselines of section 5 of the plan, for run-vm.ps1 -Names measure. Numbers
+# of the machine are higher than those of a PC: compare them with each other.
 # Times end when the window has painted; what the display adds is not in them.
 param([string]$Exe, [string]$Root, [int]$Launches = 20)
 . (Join-Path $PSScriptRoot 'guard.ps1')

@@ -73,6 +73,8 @@ public static class Acc {
     }
 }
 '@
+# These take the keyboard, the mouse and the screen.
+if (-not $env:OXIED_TEST_ROOT) { throw 'This runs in the virtual machine only: use run-vm.ps1' }
 $failures = 0
 function Check($name, $ok, $detail) {
     if ($ok) { Write-Host "PASS $name" } else { Write-Host "FAIL $name : $detail"; $script:failures++ }

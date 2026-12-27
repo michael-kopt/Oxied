@@ -10,22 +10,21 @@ You need Rust and the Visual Studio Build Tools (MSVC, Windows SDK).
 
 ```powershell
 .\scripts\build.ps1 -Run     # builds the code as it is into dist\dev\ox.exe and starts it
-.\scripts\build.ps1 -Test    # Clippy and the unit tests first
+.\scripts\build.ps1 -Test    # Clippy and the unit tests first, in the machine below
 .\scripts\package.ps1        # makes dist\ox-<version>-windows-x64.zip
-.\scripts\smoke-test.ps1     # starts the packaged ox.exe and closes it
 ```
 
-The live suites in `scripts\live` start the program and drive it as a user would. They take the keyboard and the screen, so a virtual machine is the better place for them. Everything they write stays in `local\`, which Git ignores:
+All tests run in a VMware machine, which starts without a window. The live suites in `scripts\live` drive the program there as a user would, with keyboard and screen. `vm.ps1` says what the machine needs. Results come back to `local\`, which Git ignores:
 
 ```powershell
-.\scripts\live\make-fixtures.ps1             # once: a sparse file of 2 TiB, and a line of 200 MiB
-pwsh -STA -File scripts\live\run-all.ps1     # all on this computer, or -Names open
-.\scripts\live\run-vm.ps1                    # all in a VMware machine, see vm.ps1
-.\scripts\live\run-power.ps1                 # cuts the power of that machine while Oxied writes
-pwsh -STA -File scripts\live\measure.ps1     # start time and memory
-pwsh -STA -File scripts\live\measure-save.ps1 # saving, and keeping changes
-pwsh -File scripts\live\measure-views.ps1    # scrolling, jumping and typing
+.\scripts\live\run-vm.ps1                    # all live suites, or -Names open,save
+.\scripts\live\run-vm.ps1 -Names unit,clean  # the unit tests, and the packed ZIP
+.\scripts\live\run-vm.ps1 -Names measure,measure-save,measure-views
+.\scripts\live\run-vm.ps1 -Names measure-against -Against old.exe   # the start of two builds, in turns
+.\scripts\live\run-power.ps1                 # cuts its power while Oxied writes
 ```
+
+`make-fixtures.ps1` runs once in the machine: it makes a sparse file of 2 TiB, and a line of 200 MiB.
 
 `OXIED_TIMINGS` names a file that gets one line per measured event. Nothing is sent anywhere.
 

@@ -12,8 +12,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
 use crate::added::Added;
+use crate::convert::Rewrite;
 use crate::document::Moved;
-use crate::document::{Change, Document, Edit, Kind, Snapshot};
+use crate::document::{Change, Document, Edit, Kind, Reading, Snapshot};
 use crate::encoding::{self, Encoding};
 use crate::hex::Format;
 use crate::jump::Jump;
@@ -97,6 +98,10 @@ pub enum Input {
     Paste(Clip),
     Undo,
     Redo,
+    /// The whole content in another encoding or with other line breaks.
+    Convert(Arc<Rewrite>),
+    /// A line break at the end, if there is none.
+    EndLine,
 }
 
 /// What a clipboard holds.
@@ -127,6 +132,8 @@ impl std::fmt::Debug for Input {
             Input::Paste(_) => "Paste",
             Input::Undo => "Undo",
             Input::Redo => "Redo",
+            Input::Convert(_) => "Convert",
+            Input::EndLine => "EndLine",
         })
     }
 }
@@ -147,6 +154,8 @@ pub struct Look {
     pub top: [u64; 2],
     pub left: [usize; 2],
     pub encoding: Encoding,
+    /// Nobody chose the encoding, and it may be another.
+    pub unsure: bool,
     pub wrap: bool,
     pub linked: bool,
     pub format: Format,
@@ -247,6 +256,7 @@ pub struct Editor {
     host: Host,
     index: Option<LineIndex>,
     encoding: Encoding,
+    unsure: bool,
     start: u64,
     binary: bool,
     wrap: bool,
@@ -304,7 +314,8 @@ impl Editor {
 
     fn with(doc: Document, first: &[u8], host: Host) -> io::Result<Self> {
         let sample = &first[..first.len().min(encoding::SAMPLE)];
-        let (encoding, binary) = encoding::detect(sample);
+        let guess = encoding::detect(sample);
+        let (encoding, binary) = (guess.encoding, guess.binary);
         let start = mark(encoding, first);
         let view = if binary { View::Hex } else { View::Text };
         let line_break = encoding::line_break(encoding, first);
@@ -319,6 +330,7 @@ impl Editor {
             host,
             index: None,
             encoding,
+            unsure: guess.unsure,
             start,
             binary,
             wrap: false,
@@ -506,6 +518,7 @@ impl Editor {
             top: self.place.top,
             left: self.place.left,
             encoding: self.encoding,
+            unsure: self.unsure,
             wrap: self.wrap,
             linked: self.linked,
             format: self.format,
@@ -525,6 +538,7 @@ impl Editor {
         self.focus = other.focus;
         self.overwrite = other.overwrite;
         self.set_encoding(other.encoding);
+        self.unsure = other.unsure;
         let len = self.len();
         self.place = Place {
             caret: other.caret.min(len),
@@ -540,6 +554,57 @@ impl Editor {
 
     pub fn encoding(&self) -> Encoding {
         self.encoding
+    }
+
+    /// Whether the text starts with a byte-order mark.
+    pub fn marked(&self) -> bool {
+        self.start > 0
+    }
+
+    /// Whether the encoding is only a guess.
+    pub fn unsure(&self) -> bool {
+        self.unsure
+    }
+
+    /// The line breaks of the text, as far as they are counted. Where there
+    /// are none, that which Enter makes.
+    pub fn line_ends(&self) -> Option<&'static str> {
+        const NAMES: [(&str, &str); 3] = [("\r\n", "CR LF"), ("\n", "LF"), ("\r", "CR")];
+        let kinds = self.index.as_ref()?.kinds();
+        let mut found = NAMES.iter().zip(kinds).filter(|(_, there)| *there);
+        match (found.next(), found.next()) {
+            (Some(_), Some(_)) => Some("Mixed"),
+            (Some(((_, name), _)), None) => Some(name),
+            _ => {
+                let usual = NAMES.iter().find(|(text, _)| *text == self.line_break);
+                usual.map(|(_, name)| *name)
+            }
+        }
+    }
+
+    /// Offsets that are to stay in place when the content is converted.
+    pub fn places(&self) -> [u64; 4] {
+        let place = &self.place;
+        [place.caret, place.anchor, place.top[0], place.top[1]]
+    }
+
+    fn reading(&self) -> Reading {
+        Reading {
+            encoding: self.encoding,
+            start: self.start,
+            line_break: self.line_break,
+        }
+    }
+
+    /// Reads the content like this from now on.
+    fn read_as(&mut self, reading: Reading) {
+        self.encoding = reading.encoding;
+        self.unsure = false;
+        self.start = reading.start;
+        self.line_break = reading.line_break;
+        self.index = None;
+        self.line = None;
+        self.count_lines();
     }
 
     pub fn wrap(&self) -> bool {
@@ -644,6 +709,7 @@ impl Editor {
     }
 
     pub fn set_encoding(&mut self, encoding: Encoding) {
+        self.unsure = false;
         if encoding == self.encoding {
             return;
         }
@@ -1018,7 +1084,28 @@ impl Editor {
                 self.commit(range, bytes, Kind::Alone);
                 Ok(true)
             }
+            Input::Convert(rewrite) => Ok(self.convert(rewrite)),
+            Input::EndLine => {
+                let (len, unit) = (self.len(), self.encoding.unit() as u64);
+                if self.binary || len <= self.start || !(len - self.start).is_multiple_of(unit) {
+                    return Ok(false);
+                }
+                let last = self.doc.read(len - unit, unit as usize)?;
+                if matches!(self.encoding.unit_at(&last, 0), Some(0x0A | 0x0D)) {
+                    return Ok(false);
+                }
+                let bytes = match self.encoded(self.line_break) {
+                    Ok(bytes) => bytes,
+                    Err(why) => return refuse(self, &why),
+                };
+                let place = (caret, self.place.anchor);
+                self.commit(len..len, bytes, Kind::Alone);
+                (self.place.caret, self.place.anchor) = place;
+                Ok(true)
+            }
             Input::Undo | Input::Redo => {
+                let [back, on] = self.doc.readings();
+                let reading = if *input == Input::Undo { back } else { on };
                 let done = match input {
                     Input::Undo => self.doc.undo(),
                     _ => self.doc.redo(),
@@ -1027,10 +1114,42 @@ impl Editor {
                     return Ok(false);
                 };
                 self.changed(&changes);
+                if let Some(reading) = reading {
+                    self.read_as(reading);
+                }
                 (self.place.caret, self.place.anchor) = (caret, anchor);
                 Ok(true)
             }
         }
+    }
+
+    fn convert(&mut self, rewrite: &Rewrite) -> bool {
+        if rewrite.revision != self.revision {
+            self.note = Some("Not converted: the content changed meanwhile".into());
+            return false;
+        }
+        let plan = rewrite.plan;
+        let reading = Reading {
+            encoding: plan.to,
+            start: if plan.mark { plan.to.bom().len() } else { 0 } as u64,
+            line_break: plan.breaks.unwrap_or(self.line_break),
+        };
+        // What moved since is somewhere near.
+        let moved = |old: u64| {
+            let after = rewrite.places.partition_point(|place| place.0 <= old);
+            after.checked_sub(1).map_or(0, |at| rewrite.places[at].1)
+        };
+        let [caret, anchor, _, top] = self.places();
+        let marks = ((caret, anchor), (moved(caret), moved(anchor)));
+        let (range, readings) = (rewrite.range.clone(), (self.reading(), reading));
+        let top = moved(top);
+        let changes = self.doc.convert(range, &rewrite.parts, marks, readings);
+        self.index = None;
+        self.changed(&changes);
+        self.read_as(reading);
+        (self.place.caret, self.place.anchor) = marks.1;
+        self.place.top[View::Text as usize] = top;
+        true
     }
 
     /// The end of the character at `at`, or `at` where the line ends.
@@ -1970,5 +2089,185 @@ mod tests {
         assert_eq!(rig.editor.take_question(), Some(Question::Changed));
         assert!(!rig.editor.dirty());
         std::fs::remove_file(&path).unwrap();
+    }
+
+    fn all(source: &dyn Source) -> Vec<u8> {
+        let mut bytes = vec![0; source.len() as usize];
+        assert_eq!(source.read_at(0, &mut bytes).unwrap(), bytes.len());
+        bytes
+    }
+
+    impl Rig {
+        fn convert(&mut self, plan: crate::convert::Plan) {
+            let (snapshot, revision) = (self.editor.snapshot(), self.editor.revision());
+            let (places, progress) = (self.editor.places(), Default::default());
+            let seen = crate::convert::preview(&snapshot, &plan, &progress).unwrap();
+            assert_eq!((seen.invalid, seen.lacking), (0, 0), "{plan:?}");
+            let done =
+                crate::convert::rewrite(&snapshot, revision, plan, &seen, &places, &progress);
+            let input = Input::Convert(Arc::new(done.unwrap()));
+            self.editor.input(View::Text, input);
+            self.until(|editor| !editor.typing());
+        }
+
+        fn undo_all(&mut self) {
+            while self.editor.can_undo() {
+                self.editor.input(View::Text, Input::Undo);
+                self.until(|editor| !editor.typing());
+            }
+        }
+    }
+
+    /// The exit check of milestone 4.
+    #[test]
+    fn every_encoding_keeps_what_is_not_edited() {
+        for encoding in Encoding::ALL {
+            let unit = encoding.unit();
+            let text = |text: &str| encoding::encode(encoding, text).unwrap();
+            // Every byte there is, in odd order, mixed line endings, and a word
+            // on the edge of two pages.
+            let mut bytes = encoding.bom().to_vec();
+            bytes.extend(text("one\r\ntwo\nthree\r"));
+            bytes.extend((0..=255_u8).flat_map(|b| [b, b.wrapping_mul(37), 0x80 | b]));
+            bytes.extend(text("\n"));
+            let fill = PAGE - 2 * unit - bytes.len() % unit;
+            while bytes.len() < fill {
+                bytes.extend(text("x"));
+            }
+            bytes.truncate(fill);
+            bytes.extend(text("\nword\r\n"));
+            bytes.extend([0xFF, 0x81, 0xC3, 0x28]);
+            let mut rig = open(bytes.clone(), 99);
+            rig.editor.set_show(Show::Both);
+            rig.editor.set_encoding(encoding);
+            assert_eq!(all(&rig.editor.snapshot()), bytes, "{encoding:?}");
+            let at = (fill + unit) as u64;
+            rig.go(View::Text, Command::Place(at, false));
+            assert_eq!(rig.editor.caret(), at, "{encoding:?}");
+            rig.editor.input(View::Text, Input::Type("s".into(), false));
+            rig.until(|editor| !editor.typing());
+            let mut want = bytes.clone();
+            want.splice(at as usize..at as usize, text("s"));
+            assert_eq!(all(&rig.editor.snapshot()), want, "{encoding:?}");
+            rig.undo_all();
+            assert_eq!(all(&rig.editor.snapshot()), bytes, "{encoding:?}");
+            rig.until(|editor| editor.line_ends() == Some("Mixed"));
+        }
+    }
+
+    #[test]
+    fn a_conversion_can_be_undone_in_every_encoding() {
+        use crate::convert::Plan;
+        for encoding in Encoding::ALL {
+            // All that it has, as far as there are pairs, and all line endings.
+            let mut bytes = encoding::encode(encoding, "a\r\nb\nc\r").unwrap();
+            for first in 0..=255_u8 {
+                for second in [0x40, 0x41, 0x7E, 0xA1, 0xB0, 0xFE] {
+                    let n = if encoding.is_double() { 2 } else { 1 };
+                    let pair = &[first, second][..n];
+                    let whole = encoding::decode(encoding, pair, 0, true);
+                    if whole.is_some_and(|(c, k)| c != '\u{FFFD}' && k == n)
+                        && unit_is_one(encoding)
+                    {
+                        bytes.extend(pair);
+                    }
+                }
+            }
+            let mut rig = open(bytes.clone(), 99);
+            rig.editor.set_show(Show::One(View::Text));
+            rig.editor.set_encoding(encoding);
+            rig.go(View::Text, Command::Place(encoding.unit() as u64, false));
+            let old = encoding::text(encoding, &bytes);
+            for (to, mark) in [
+                (Encoding::Utf16Le, true),
+                (Encoding::Utf8, true),
+                (encoding, false),
+            ] {
+                let from = rig.editor.encoding();
+                rig.convert(Plan {
+                    from,
+                    to,
+                    mark,
+                    breaks: None,
+                });
+                assert_eq!((rig.editor.encoding(), rig.editor.marked()), (to, mark));
+                let now = all(&rig.editor.snapshot());
+                let now = encoding::text(to, &now[if mark { to.bom().len() } else { 0 }..]);
+                assert!(now == old, "{encoding:?} {to:?}");
+                // Still after the first character.
+                let mark = if mark { to.bom().len() } else { 0 };
+                assert_eq!(rig.editor.caret(), (mark + to.unit()) as u64);
+            }
+            rig.convert(Plan {
+                from: encoding,
+                to: encoding,
+                mark: false,
+                breaks: Some("\n"),
+            });
+            assert!(all(&rig.editor.snapshot()).len() < bytes.len());
+            rig.undo_all();
+            assert_eq!(
+                (rig.editor.encoding(), rig.editor.marked()),
+                (encoding, false)
+            );
+            assert!(all(&rig.editor.snapshot()) == bytes, "{encoding:?}");
+            rig.editor.input(View::Text, Input::Redo);
+            assert_eq!(
+                (rig.editor.encoding(), rig.editor.marked()),
+                (Encoding::Utf16Le, true)
+            );
+        }
+    }
+
+    fn unit_is_one(encoding: Encoding) -> bool {
+        encoding.unit() == 1 && encoding != Encoding::Utf8
+    }
+
+    #[test]
+    fn a_late_conversion_and_a_missing_line_break() {
+        let mut rig = open("é\nb".as_bytes().to_vec(), 99);
+        let plan = crate::convert::Plan {
+            from: Encoding::Utf8,
+            to: Encoding::Windows1252,
+            mark: false,
+            breaks: None,
+        };
+        let (snapshot, revision) = (rig.editor.snapshot(), rig.editor.revision());
+        let progress = Default::default();
+        let seen = crate::convert::preview(&snapshot, &plan, &progress).unwrap();
+        let late =
+            crate::convert::rewrite(&snapshot, revision, plan, &seen, &[], &progress).unwrap();
+        for _ in 0..2 {
+            rig.editor.input(View::Text, Input::EndLine);
+            rig.until(|editor| !editor.typing());
+        }
+        rig.editor.input(View::Text, Input::Convert(Arc::new(late)));
+        assert!(rig.editor.note().is_some());
+        assert_eq!(all(&rig.editor.snapshot()), "é\nb\n".as_bytes());
+        assert_eq!(rig.editor.encoding(), Encoding::Utf8);
+    }
+
+    #[test]
+    fn pairs_of_bytes_are_never_split() {
+        // Every byte could be the first or the second one of a pair.
+        let text = "ア".repeat(3 * PAGE);
+        let bytes = encoding::encode(Encoding::ShiftJis, &format!("a{text}\nz")).unwrap();
+        let mut rig = open(bytes, 99);
+        rig.editor.set_encoding(Encoding::ShiftJis);
+        for at in [1, 2, 3, 4, 40_000, 40_001, 200_000, 200_003] {
+            // As the caret of a click is, before something is typed there.
+            rig.go(View::Text, Command::Place(at, false));
+            let found = |editor: &Editor| editor.layout().character(&editor.doc, at);
+            rig.until(|editor| match found(editor) {
+                Err(Miss::Pending(page)) => {
+                    editor.doc.pager().want(0, vec![page]);
+                    false
+                }
+                _ => true,
+            });
+            let caret = found(&rig.editor).unwrap();
+            assert_eq!(caret % 2, 1, "{at}");
+            assert!(caret.abs_diff(at) <= 1, "{at}");
+        }
     }
 }

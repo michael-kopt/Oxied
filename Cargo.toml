@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 oxied-core = { path = "crates/oxied-core" }
+encoding_rs = "0.8.44"
 windows = "0.101.0"
 # Both come with `windows`; its `implement` macro and Direct2D points name them.
 windows-core = "0.101.0"

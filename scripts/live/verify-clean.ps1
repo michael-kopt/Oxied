@@ -1,9 +1,10 @@
 # The packaged ox.exe as on a new PC, as far as this one allows: unpacked from
 # the ZIP, with a new profile and no tools on the path.
-param([Parameter(Mandatory)][string]$Zip, [string]$Root)
+param([string]$Exe, [string]$Root)
 . (Join-Path $PSScriptRoot 'guard.ps1')
 if (-not $Root) { $Root = $TestWork }
 Assert-TestPath $Root
+$Zip = "${TestRoot}package.zip"   # run-vm.ps1 puts it there
 . (Join-Path $PSScriptRoot 'common.ps1')
 $fx = Join-Path $Root 'clean-fixture'; Remove-Item $fx -Recurse -Force -ErrorAction SilentlyContinue
 Expand-Archive $Zip "$fx\app"

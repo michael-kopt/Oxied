@@ -11,7 +11,7 @@ use std::thread;
 use std::time::Instant;
 
 use oxied_core::editor::{Editor, Input, Look, Question, Show, View};
-use oxied_core::encoding::{self, Encoding};
+use oxied_core::encoding;
 use oxied_core::hex::Format;
 use oxied_core::pages::{Cache, DEFAULT_LIMIT, Host, PAGE};
 use oxied_core::recovery::{Recorder, Recovered, Store, Trouble};
@@ -67,6 +67,7 @@ use crate::palette::{self, Palette};
 use crate::viewport::{self, Content, Viewport, WM_APP_CHANGED, WM_APP_FOCUSED, WM_APP_PAINTED};
 use crate::{clipboard, file_dialog, goto, instance, menu_bar, timing};
 
+mod convert;
 mod keep;
 
 const CLASS: PCWSTR = w!("OxiedMain");
@@ -81,6 +82,8 @@ const WM_APP_CHECKED: u32 = WM_APP + 6;
 const WM_APP_COPIED: u32 = WM_APP + 7;
 /// wParam is a command that had to wait.
 const WM_APP_LATER: u32 = WM_APP + 9;
+/// lParam is a boxed [`convert::Converted`].
+const WM_APP_CONVERTED: u32 = WM_APP + 10;
 /// lParam is a boxed [`keep::Finished`].
 const WM_APP_SAVED: u32 = WM_APP + 8;
 /// Looks whether the file was changed by another program.
@@ -117,7 +120,6 @@ const LINKED: u16 = 115;
 /// Followed by one for each choice.
 const ROW: u16 = 120;
 const GROUP: u16 = 130;
-const ENCODING: u16 = 140;
 const UNDO: u16 = 150;
 const REDO: u16 = 151;
 const CUT: u16 = 152;
@@ -136,6 +138,8 @@ const EXPORT_CHANGES: u16 = 166;
 const LOCATE: u16 = 167;
 const SESSION: u16 = 168;
 const RECOVERY: u16 = 169;
+/// Not in the menu: saves and closes.
+const SAVE_CLOSE: u16 = 170;
 
 /// Whether a file is still what was opened.
 struct Checked {
@@ -203,7 +207,13 @@ struct App {
     asked: RefCell<Vec<(TabId, Instant)>>,
     painted: Cell<bool>,
     /// What the status bar shows.
-    told: RefCell<[String; 7]>,
+    told: RefCell<[String; 8]>,
+    /// What the Encoding menu shows.
+    encodings: RefCell<Option<convert::Shown>>,
+    /// What is converted now.
+    converting: RefCell<Option<convert::Converting>>,
+    /// What came of it while a question was open.
+    converted: RefCell<Option<convert::Converted>>,
     /// The names on the tabs, and the title of the window.
     names: RefCell<(Vec<String>, String)>,
     /// Files that are not what was opened, and what the user knows of that.
@@ -294,6 +304,7 @@ fn set_up() -> Option<Setup> {
     }
     let settings = files::settings_file().map(|path| Settings::load(&path));
     let settings = settings.unwrap_or_default();
+    convert::choose_ansi(settings.ansi);
     let mut note = None;
     let mut store = None;
     if settings.session && alone.is_none() {
@@ -457,11 +468,7 @@ fn menu() -> Result<HMENU> {
         let numbers = |all: [usize; 4]| all.iter().map(|n| format!("&{n}")).collect();
         choices(view, w!("&Bytes per Row"), ROW, numbers(Format::ROWS))?;
         choices(view, w!("Bytes per &Group"), GROUP, numbers(Format::GROUPS))?;
-        let encoding = CreatePopupMenu()?;
-        for (id, encoding_of) in (ENCODING..).zip(Encoding::ALL) {
-            let label = HSTRING::from(encoding_of.label());
-            item(encoding, id, PCWSTR(label.as_ptr()))?;
-        }
+        let encoding = convert::menu()?;
         let window = CreatePopupMenu()?;
         item(window, NEXT, w!("&Next Tab\tCtrl+Tab"))?;
         item(window, PREVIOUS, w!("&Previous Tab\tCtrl+Shift+Tab"))?;
@@ -623,7 +630,7 @@ fn message_font(dpi: u32) -> HFONT {
 }
 
 /// The parts of the status bar for a file.
-fn describe(path: String, editor: &Editor, found: Option<OnDisk>) -> [String; 7] {
+fn describe(path: String, editor: &Editor, found: Option<OnDisk>) -> [String; 8] {
     let (caret, len) = (editor.caret(), editor.len());
     let offset = format!("{} (0x{caret:X})", text::group_digits(caret));
     let position = match (editor.note(), editor.line()) {
@@ -650,13 +657,14 @@ fn describe(path: String, editor: &Editor, found: Option<OnDisk>) -> [String; 7]
         None => position,
     };
     let mode = if editor.overwrite() { "OVR" } else { "INS" };
-    let encoding = editor.encoding().label().into();
+    let ends = editor.line_ends().unwrap_or_default().into();
     [
         path,
         text::length(len),
         position,
         selection,
-        encoding,
+        convert::name(editor),
+        ends,
         state,
         mode.into(),
     ]
@@ -696,6 +704,9 @@ impl App {
             asked: RefCell::new(Vec::new()),
             painted: Cell::new(false),
             told: RefCell::default(),
+            encodings: RefCell::default(),
+            converting: RefCell::default(),
+            converted: RefCell::default(),
             names: RefCell::default(),
             noticed: RefCell::default(),
             checking: Cell::new(false),
@@ -811,13 +822,13 @@ impl App {
             let _ = MoveWindow(self.hex.0, 0, strip, hex, editor, true);
             let _ = MoveWindow(self.text.0, text, strip, area.right - text, editor, true);
             let mut right = area.right;
-            let mut edges = [-1; 7];
-            let widths = [0, 55, 130, 95, 150, 250, 270];
+            let mut edges = [-1; 8];
+            let widths = [0, 55, 130, 60, 140, 150, 250, 240];
             for (edge, width) in edges.iter_mut().rev().zip(widths) {
                 right = (right - scale(width)).max(0);
                 *edge = right;
             }
-            edges[6] = -1;
+            edges[7] = -1;
             self.status.set_parts(&edges);
         }
     }
@@ -1090,11 +1101,11 @@ impl App {
 
     fn refresh_status(&self) {
         let first = |text: String| {
-            let mut parts = <[String; 7]>::default();
+            let mut parts = <[String; 8]>::default();
             parts[0] = text;
             parts
         };
-        let parts: [String; 7] = {
+        let parts: [String; 8] = {
             let tabs = self.tabs.borrow();
             let path = tabs.active().map(Tab::label);
             let path = path.unwrap_or_default();
@@ -1108,15 +1119,17 @@ impl App {
                     let id = tabs.active().map(|tab| tab.id);
                     let found = id.and_then(|id| self.noticed.borrow().get(&id).copied());
                     let mut parts = describe(path, &editor.borrow(), found);
-                    if let Some(progress) = id.and_then(|id| self.progress(id)) {
-                        parts[5] = progress;
+                    if let Some(progress) =
+                        id.and_then(|id| self.progress(id).or(self.conversion(id)))
+                    {
+                        parts[6] = progress;
                     } else if editor.borrow().dirty()
                         && self
                             .recorder
                             .as_ref()
                             .is_some_and(|r| r.problem().is_some())
                     {
-                        parts[5] = "Not saved, not kept".into();
+                        parts[6] = "Not saved, not kept".into();
                     }
                     parts
                 }
@@ -1164,15 +1177,15 @@ impl App {
             let _ = EnableMenuItem(bar, u32::from(PATCH), on(dirty));
             let rows = ROW..ROW + 4;
             let groups = GROUP..GROUP + 4;
-            let encodings = ENCODING..ENCODING + 4;
             let ids = [GO_TO].into_iter().chain(TEXT_VIEW..=LINKED);
             let ids = ids.chain(UNDO..=OVERWRITE);
             let ids = ids.chain([SAVE, SAVE_AS, SAVE_SELECTION]);
-            for id in ids.chain(rows).chain(groups).chain(encodings) {
+            for id in ids.chain(rows).chain(groups) {
                 let _ = EnableMenuItem(bar, u32::from(id), MF_BYCOMMAND | state);
             }
+            let editor = editor.as_ref().map(|editor| editor.borrow());
+            self.refresh_encodings(editor.as_deref());
             let Some(editor) = editor else { return };
-            let editor = editor.borrow();
             let radio = |first: u16, last: u16, id: u16| {
                 let (first, last) = (u32::from(first), u32::from(last));
                 let _ = CheckMenuRadioItem(bar, first, last, u32::from(id), MF_BYCOMMAND.0);
@@ -1189,8 +1202,6 @@ impl App {
             radio(ROW, ROW + 3, ROW + place(row));
             let group = Format::GROUPS.iter().position(|&n| n == format.group);
             radio(GROUP, GROUP + 3, GROUP + place(group));
-            let encoding = Encoding::ALL.iter().position(|&e| e == editor.encoding());
-            radio(ENCODING, ENCODING + 3, ENCODING + place(encoding));
             let some = !editor.selection().is_empty();
             let gray = [
                 (UNDO, editor.can_undo()),
@@ -1523,9 +1534,9 @@ impl App {
     /// Whether a command has to wait until everything typed is in the content.
     fn wait_for_typing(&self, command: u16) -> bool {
         let typing = match command {
-            SAVE | SAVE_AS | PATCH | EXPORT_CHANGES | SAVE_SELECTION | CLOSE | RELOAD => {
-                self.editor().is_some_and(|e| e.borrow().typing())
-            }
+            SAVE | SAVE_AS | SAVE_CLOSE | PATCH | EXPORT_CHANGES | SAVE_SELECTION | CLOSE
+            | RELOAD => self.editor().is_some_and(|e| e.borrow().typing()),
+            _ if convert::edits(command) => self.editor().is_some_and(|e| e.borrow().typing()),
             EXIT => self.editors.borrow().values().any(|e| e.borrow().typing()),
             _ => false,
         };
@@ -1615,7 +1626,7 @@ impl App {
         }
         match id {
             NEW => self.add_untitled(),
-            SAVE | SAVE_AS => return self.save(id == SAVE_AS, false),
+            SAVE | SAVE_AS | SAVE_CLOSE => return self.save(id == SAVE_AS, id == SAVE_CLOSE),
             PATCH => return self.patch(),
             SAVE_SELECTION => return self.export_selection(),
             EXPORT_CHANGES => return self.export_changes(),
@@ -1697,9 +1708,7 @@ impl App {
                     ..e.format()
                 });
             }),
-            _ if (ENCODING..ENCODING + 4).contains(&id) => {
-                self.change(|e| e.set_encoding(Encoding::ALL[usize::from(id - ENCODING)]));
-            }
+            _ if self.on_encoding(id) => {}
             _ => return,
         }
         if metrics::enabled() {
@@ -1796,6 +1805,12 @@ impl App {
                 self.on_finished(*finished);
                 Some(LRESULT(0))
             }
+            WM_APP_CONVERTED => {
+                // SAFETY: only the threads of `convert` post this, with a box.
+                let converted = unsafe { Box::from_raw(lparam.0 as *mut convert::Converted) };
+                self.on_converted(*converted);
+                Some(LRESULT(0))
+            }
             WM_APP_LATER => {
                 self.on_command(wparam.0 as u16);
                 Some(LRESULT(0))
@@ -1808,7 +1823,9 @@ impl App {
             WM_TIMER if wparam.0 == CHECK_TIMER => {
                 self.check();
                 let copies = self.editor().is_some_and(|e| e.borrow().copied().is_some());
-                if copies || !self.work.borrow().is_empty() {
+                self.resume_converting();
+                let converts = self.converting.borrow().is_some();
+                if copies || converts || !self.work.borrow().is_empty() {
                     self.refresh_status();
                 }
                 self.note_session();

@@ -60,14 +60,14 @@ Use the workflow of Ferrum Navigator, with the same folders: `crates`, `docs`, `
 
 | Step | Where | What runs |
 |---|---|---|
-| Every change | Development PC and CI | Format, Clippy, unit tests, packing and smoke test |
+| Every change | Virtual machine and CI | Format, Clippy and packing on the development PC. Unit tests with `run-vm.ps1 -Names unit`. CI also runs the smoke test |
 | Every finished slice | Virtual machine | `build.ps1`, then `run-vm.ps1 -Names <suites>` for the suites concerned |
 | Every milestone | Virtual machine | All live suites. Record the date, results and deviations below the item in this plan |
-| Performance | Development PC, never the virtual machine | `measure.ps1` with a release build, results in section 5 |
+| Performance | Virtual machine, since M4 | `run-vm.ps1 -Names measure,measure-save,measure-views`. Results up to M3 are from the development PC and cannot be compared with these |
 | Release | Clean virtual machine snapshot | `verify-clean.ps1` with the packaged ZIP first, then all suites and section 6. A tag then makes a draft release, published by hand |
 | By hand | Development PC | Narrator, contrast theme, a real IME, several displays, removable drive |
 
-**Copy almost as is:** `guard.ps1`, which refuses to delete anything outside the test folder, `suites.ps1`, `run-all.ps1`, `run-vm.ps1`, `vm.ps1` and `verify-clean.ps1`. The same VMware machine can serve both projects, with `C:\Oxied` beside `C:\FerrumNavigator`. Never run both at once, because the suites share its keyboard and screen. Create Oxied's own `local\vm.psd1` and credential files, and never commit them.
+**Copy almost as is:** `guard.ps1`, which refuses to delete anything outside the test folder, `suites.ps1`, `run-vm.ps1`, `vm.ps1` and `verify-clean.ps1`. The same VMware machine can serve both projects, with `C:\Oxied` beside `C:\FerrumNavigator`. Never run both at once, because the suites share its keyboard and screen. *(Since M4 it runs without a window, and nothing opens Oxied or runs its tests on the development PC. `run-all.ps1`, which did that, is gone.)* Create Oxied's own `local\vm.psd1` and credential files, and never commit them.
 
 **Change while copying:**
 
@@ -120,7 +120,7 @@ Unedited content is read from the original file on demand. A change by another p
   *(Done, with the first bytes of the file as hex, read on a worker. A file that cannot be opened says why in its tab. Colors follow Windows. Every start opens a window of its own; passing files to a running window belongs to the session in M3.)*
 - [x] Add timestamps for launch, first visible content, input, paint, cache activity, indexing and save completion. Keep benchmark data local. Generate disposable fixtures with known byte markers. Mark large ones as sparse files explicitly and keep them out of Git.
   *(Done for what exists: launch, first paint, first content, input, paint and read, written to the file that `OXIED_TIMINGS` names. Cache, indexing and save get theirs with these features. `huge.bin` has 2 TiB and eight markers and takes less than 1 MB on disk.)*
-- [x] Run these checks on every change once the workspace exists. *(They pass on the development PC. The pipelines are in `.github` and run once the repository is on GitHub.)*
+- [x] Run these checks on every change once the workspace exists. *(The tests run in the virtual machine since M4. The pipelines are in `.github` and run once the repository is on GitHub.)*
 
 ```powershell
 cargo fmt --all -- --check
@@ -247,7 +247,7 @@ Expose two separate actions. **Reopen with encoding** changes the interpretation
 | Convert to | ANSI, UTF-8, UTF-8-BOM, UTF-16 BE BOM and UTF-16 LE BOM as in the reference, plus "Other…" for any encoding that Oxied can write |
 | Line endings | Detect CRLF, LF, CR and mixed files. Preserve existing endings by default. Allow explicit conversion and a final-newline policy |
 
-The screenshot does not show what is inside the 16 groups. This is the proposed content. Check it against an installed Notepad++ before building the menu.
+The screenshot does not show what is inside the 16 groups. This is the content. *(Checked against the installed Notepad++. It has the same sets and calls some of them differently, such as `OEM-US` for OEM 437. GB18030 and EUC-JP are additions, as are the numbers of the code pages in the names.)*
 
 | Group | Encodings |
 |---|---|
@@ -268,13 +268,27 @@ The screenshot does not show what is inside the 16 groups. This is the proposed 
 | Western European | ISO 8859-1, ISO 8859-15, OEM 437, OEM 850, OEM 858, OEM 860, OEM 863, Windows-1252 |
 | Vietnamese | Windows-1258 |
 
-- [ ] Do not use `GetACP` for the ANSI entry. The manifest taken from Ferrum Navigator sets the process code page to UTF-8, so `GetACP` returns 65001 and "ANSI" would mean UTF-8. Ask for the system locale's ANSI code page instead, and let the user choose one if that is UTF-8 as well.
-- [ ] Evaluate `encoding_rs` first. It follows the web standard: it lacks most OEM code pages, treats ISO 8859-1 as Windows-1252 and ISO 8859-9 as Windows-1254, and does not encode UTF-16. Fill the gaps with small own tables for single-byte encodings. Its license includes BSD-3-Clause, which Ferrum's `deny.toml` does not allow yet.
-- [ ] Build a codec registry with canonical names, aliases, code-page IDs and read/write capabilities. Inventory gaps before choosing Rust libraries. Include fixtures for Windows-1251/1252, ISO-8859-14, Shift_JIS, GB18030, Big5 and EUC-KR. Verify the actual supported variants.
-- [ ] Prefer BOM evidence, then validated UTF-8 and user choice. Label uncertain guesses. Preserve invalid bytes visibly. Block silent character substitution and preview unrepresentable characters with offsets.
-- [ ] Test conversions across page boundaries, BOM-only files, combining marks, emoji, right-to-left text and mixed line endings. Count scratch-space needs before a whole-document conversion.
+- [x] Do not use `GetACP` for the ANSI entry. The manifest taken from Ferrum Navigator sets the process code page to UTF-8, so `GetACP` returns 65001 and "ANSI" would mean UTF-8. Ask for the system locale's ANSI code page instead, and let the user choose one if that is UTF-8 as well.
+  *(Done: `GetLocaleInfoEx`. Character Sets > Use the Current One as ANSI, or `ansi=` in `ox.ini`, choose another. If the system names none that fits, it is Windows-1252.)*
+- [x] Evaluate `encoding_rs` first. It follows the web standard: it lacks most OEM code pages, treats ISO 8859-1 as Windows-1252 and ISO 8859-9 as Windows-1254, and does not encode UTF-16. Fill the gaps with small own tables for single-byte encodings. Its license includes BSD-3-Clause, which Ferrum's `deny.toml` does not allow yet.
+  *(Done. It has the seven encodings with pairs of bytes; the 41 single-byte ones are own tables in `codepages.rs`. A test compares 27 of them with Windows.)*
+- [x] Build a codec registry with canonical names, aliases, code-page IDs and read/write capabilities. Inventory gaps before choosing Rust libraries. Include fixtures for Windows-1251/1252, ISO-8859-14, Shift_JIS, GB18030, Big5 and EUC-KR. Verify the actual supported variants.
+  *(Done: `encoding.rs`. All 51 can be read and written, so there is no separate mark for that. The test for each goes through all bytes and pairs. Big5 has the additions of Hong Kong, but four of its pairs, which stand for two characters each, show as unknown.)*
+- [x] Prefer BOM evidence, then validated UTF-8 and user choice. Label uncertain guesses. Preserve invalid bytes visibly. Block silent character substitution and preview unrepresentable characters with offsets.
+  *(Done. The status bar adds "(guess)". The preview lists the first ten characters, and nothing is converted as long as there is one.)*
+- [x] Test conversions across page boundaries, BOM-only files, combining marks, emoji, right-to-left text and mixed line endings. Count scratch-space needs before a whole-document conversion.
+  *(Done: `convert.rs`. The space is counted twice when changes are kept for a crash.)*
 
 **Exit check.** For every supported encoding, an unedited round trip preserves every byte. Editing one valid word leaves unrelated malformed bytes and line endings untouched. Conversion and undo restore the original byte stream.
+
+**Measured in the virtual machine, 27 December 2026.** For 112 MB of text, the look before a conversion takes 0.6 s and the conversion to UTF-16 0.7 s. Lines and their endings are counted at 647 MB a second; M3, which did not tell the endings, made 539 there. The first window comes 6 ms later than in M3 (81 and 75 ms), but the same program measured against itself differs by 7 ms. Separate runs differ by half, so `measure-against` starts two builds in turns.
+
+**State of the exit check.** Eleven live suites pass in the virtual machine, 309 checks, with 113 unit tests.
+
+- **Unedited and edited.** For each of the 51 encodings a unit test reads a file with every byte, mixed line endings and malformed parts, types one letter at the edge of two pages, and compares all bytes, also after undo.
+- **Conversion.** For each encoding another test converts to UTF-16, to UTF-8 and back, then the line endings, and undoes it all. The suite `encoding` does this in the window, with the saved bytes, a refused and a stopped conversion, and a restart.
+
+Open: how the East Asian fonts look in columns, UTF-16 without a byte-order mark in scripts other than Latin (it is not recognized, but can be chosen), and a disk that fills up during a conversion.
 
 ### M5 — Complete the text editing workflow
 

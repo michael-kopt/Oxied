@@ -11,6 +11,9 @@ use oxied_core::save::Files;
 use oxied_core::settings::FILE_NAME;
 use oxied_core::source::FileId;
 use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Globalization::{
+    GetLocaleInfoEx, LOCALE_IDEFAULTANSICODEPAGE, LOCALE_NAME_SYSTEM_DEFAULT, LOCALE_RETURN_NUMBER,
+};
 use windows::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_ID_INFO, FileIdInfo, GetDiskFreeSpaceExW,
     GetFileInformationByHandle, GetFileInformationByHandleEx, MOVEFILE_WRITE_THROUGH, MoveFileExW,
@@ -97,6 +100,23 @@ pub fn private_folder() -> Option<PathBuf> {
     Some(known("LOCALAPPDATA")?.join("edits"))
 }
 
+/// The free space for them.
+pub fn private_room() -> Option<u64> {
+    let folder = private_folder()?;
+    // It may not be there yet.
+    folder.ancestors().find_map(free)
+}
+
+/// The code page of the system for programs without Unicode. `GetACP` would
+/// say UTF-8, because the manifest makes that the page of this process.
+pub fn ansi_page() -> Option<u32> {
+    let mut page = [0_u16; 2];
+    let what = LOCALE_IDEFAULTANSICODEPAGE | LOCALE_RETURN_NUMBER;
+    // SAFETY: a name of a constant; the number fits into two units.
+    let written = unsafe { GetLocaleInfoEx(LOCALE_NAME_SYSTEM_DEFAULT, what, Some(&mut page)) };
+    (written == 2).then(|| u32::from(page[0]) | u32::from(page[1]) << 16)
+}
+
 /// For what has to be there after a crash.
 pub fn session_folder() -> Option<PathBuf> {
     Some(known("LOCALAPPDATA")?.join("session"))
@@ -138,5 +158,40 @@ mod tests {
         }
         assert_eq!(links(&target), 1);
         assert!(free(&folder).is_some_and(|free| free > 0));
+        assert!(private_room().is_some_and(|room| room > 0));
+        assert!(ansi_page().is_some_and(|page| page > 0));
+    }
+
+    /// The tables against those of Windows, which has no page for some.
+    #[test]
+    fn the_tables_are_those_of_windows() {
+        use oxied_core::encoding::{Encoding, decode};
+        use windows::Win32::Globalization::{MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar};
+        let mut checked = 0;
+        for encoding in Encoding::ALL {
+            let (label, page) = (encoding.label(), encoding.page());
+            let own = label.starts_with("OEM") || label.contains("Windows-125") || page == 874;
+            if !own && page != 20866 {
+                continue;
+            }
+            for byte in 0x80..=0xFF_u8 {
+                let mut wide = [0; 4];
+                // SAFETY: both buffers are live and of the stated lengths.
+                let count = unsafe {
+                    let flags = MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0);
+                    MultiByteToWideChar(page, flags, &[byte], Some(&mut wide))
+                };
+                assert_eq!(count, 1, "{label} {byte:X}");
+                let ours = decode(encoding, &[byte], 0, true).unwrap().0;
+                // Where it has nothing, Windows takes characters for private use.
+                if ours == '\u{FFFD}' {
+                    assert!((0xE000..0xF900).contains(&wide[0]), "{label} {byte:X}");
+                } else {
+                    assert_eq!(u32::from(ours), u32::from(wide[0]), "{label} {byte:X}");
+                }
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, 27);
     }
 }

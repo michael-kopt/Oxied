@@ -1,6 +1,6 @@
 //! Counts the lines of a file in the background, so that any offset has a
 //! line number and any line an offset. Only the count of every block is kept:
-//! 16 MB for 2 TiB. After an edit, only the blocks it touched are counted
+//! 24 MB for 2 TiB. After an edit, only the blocks it touched are counted
 //! again.
 //!
 //! A line ends with LF, CR or CRLF. The LF of a CRLF belongs to the line.
@@ -38,7 +38,12 @@ struct Block {
     len: u32,
     /// Line breaks in it.
     breaks: u32,
+    /// Which kinds of them: a bit for each of [`Kinds`].
+    kinds: u8,
 }
+
+/// Whether there are line breaks with CR LF, LF and CR.
+pub type Kinds = [bool; 3];
 
 struct State {
     source: Arc<dyn Source>,
@@ -49,6 +54,8 @@ struct State {
     covered: u64,
     /// How many of them are not counted.
     holes: usize,
+    /// How many of them have each kind of line break.
+    seen: [usize; 3],
     error: Option<String>,
     closed: bool,
     /// Something was asked or edited that the thread has not looked at.
@@ -57,6 +64,13 @@ struct State {
     line: Option<(u64, u64)>,
     ask_offset: Option<u64>,
     offset: Option<(u64, Found)>,
+}
+
+fn tally(seen: &mut [usize; 3], kinds: u8, more: bool) {
+    for (i, count) in seen.iter_mut().enumerate() {
+        let one = usize::from(kinds >> i & 1);
+        *count = if more { *count + one } else { *count - one };
+    }
 }
 
 impl State {
@@ -81,6 +95,9 @@ impl State {
     fn put(&mut self, from: usize, to: usize, len: u64) {
         let old = &self.blocks[from..to];
         self.holes -= old.iter().filter(|block| block.breaks == UNKNOWN).count();
+        for block in old {
+            tally(&mut self.seen, block.kinds, false);
+        }
         let old_len: u64 = old.iter().map(|block| u64::from(block.len)).sum();
         self.covered = self.covered - old_len + len;
         let mut left = len;
@@ -92,6 +109,7 @@ impl State {
             new.push(Block {
                 len: len as u32,
                 breaks: UNKNOWN,
+                kinds: 0,
             });
             left -= len;
         }
@@ -122,7 +140,9 @@ impl State {
             return;
         }
         let (mut last, mut end) = (first, start);
-        while end < (at + removed).max(start + 1) {
+        // The LF of a CR LF may be the start of the next one.
+        let until = (at + removed + unit).max(start + 1);
+        while end < until && last < self.blocks.len() {
             end += u64::from(self.blocks[last].len);
             last += 1;
         }
@@ -164,6 +184,7 @@ impl LineIndex {
                 blocks: Vec::new(),
                 covered: 0,
                 holes: 0,
+                seen: [0; 3],
                 error: None,
                 closed: false,
                 news: false,
@@ -207,8 +228,19 @@ impl LineIndex {
         self.shared.lock().done()
     }
 
+    /// Whether everything is counted, edited parts too.
+    pub fn settled(&self) -> bool {
+        let state = self.shared.lock();
+        state.done() && state.holes == 0
+    }
+
     pub fn error(&self) -> Option<String> {
         self.shared.lock().error.clone()
+    }
+
+    /// The kinds of line breaks that were found so far.
+    pub fn kinds(&self) -> Kinds {
+        self.shared.lock().seen.map(|count| count > 0)
     }
 
     /// The number of the line with this offset, from 1. `None` until it was
@@ -267,23 +299,49 @@ fn breaks(encoding: Encoding, bytes: &[u8], limit: usize) -> impl Iterator<Item 
     })
 }
 
-fn count_breaks(encoding: Encoding, bytes: &[u8], limit: usize) -> u64 {
-    if encoding.unit() == 1 {
+/// How many line breaks are in `bytes[..limit]`, and which kinds of them.
+/// `after_cr` when it follows a CR, so that a LF at its start is not alone.
+fn count_kinds(encoding: Encoding, bytes: &[u8], limit: usize, after_cr: bool) -> (u64, u8) {
+    let unit = encoding.unit();
+    if unit == 1 {
         // Plain counting is several times as fast, and most files have no CR.
         let part = &bytes[..limit];
         let feeds = part.iter().filter(|&&b| b == b'\n').count();
         let returns = part.iter().filter(|&&b| b == b'\r').count();
-        let pairs = if returns == 0 {
+        let inside = if returns == 0 {
             0
         } else {
-            let after = bytes.iter().skip(1);
-            let pairs = part.iter().zip(after);
+            let pairs = part.iter().zip(part.iter().skip(1));
             pairs.filter(|&(&a, &b)| a == b'\r' && b == b'\n').count()
         };
-        (feeds + returns - pairs) as u64
-    } else {
-        breaks(encoding, bytes, limit).count() as u64
+        // The other half can be before or after this part.
+        let first = after_cr && part.first() == Some(&b'\n');
+        let last = part.last() == Some(&b'\r') && bytes.get(limit) == Some(&b'\n');
+        let (first, last) = (usize::from(first), usize::from(last));
+        let (pairs, alone) = (inside + first, returns - inside - last);
+        let kinds = u8::from(pairs > 0) | u8::from(feeds > pairs) << 1 | u8::from(alone > 0) << 2;
+        return ((feeds + alone) as u64, kinds);
     }
+    let mut kinds = 0;
+    let mut cr = after_cr;
+    for at in (0..limit).step_by(unit) {
+        let value = encoding.unit_at(bytes, at);
+        kinds |= match value {
+            Some(0x0A) if cr => 1,
+            Some(0x0A) => 2,
+            Some(0x0D) if encoding.unit_at(bytes, at + unit) != Some(0x0A) => 4,
+            _ => 0,
+        };
+        cr = value == Some(0x0D);
+        if kinds == 7 {
+            break;
+        }
+    }
+    (breaks(encoding, bytes, limit).count() as u64, kinds)
+}
+
+fn count_breaks(encoding: Encoding, bytes: &[u8], limit: usize) -> u64 {
+    count_kinds(encoding, bytes, limit, false).0
 }
 
 /// Reads `count` bytes at `start` and one unit more, where there is one.
@@ -344,26 +402,38 @@ fn serve(shared: &Shared, host: &Host) {
         let (source, revision) = (state.source.clone(), state.revision);
         drop(state);
         let read = read(&*source, unit, start, count, &mut buf);
-        let counted = read.map(|n| (n, count_breaks(shared.encoding, &buf, n)));
+        let counted = read.map(|n| {
+            let mut before = [0; 2];
+            let before = &mut before[..unit];
+            let after_cr = start >= unit as u64
+                && source.read_at(start - unit as u64, before).is_ok()
+                && shared.encoding.unit_at(before, 0) == Some(0x0D);
+            let (breaks, kinds) = count_kinds(shared.encoding, &buf, n, after_cr);
+            (n, breaks, kinds)
+        });
         state = shared.lock();
         if state.revision != revision {
             continue;
         }
         match (counted, index) {
             (Err(reason), _) => state.error = Some(reason),
-            (Ok((_, breaks)), Some(index)) => {
+            (Ok((_, breaks, kinds)), Some(index)) => {
                 state.blocks[index].breaks = breaks as u32;
+                state.blocks[index].kinds = kinds;
+                tally(&mut state.seen, kinds, true);
                 state.holes -= 1;
             }
-            (Ok((n, breaks)), None) => {
+            (Ok((n, breaks, kinds)), None) => {
+                tally(&mut state.seen, kinds, true);
                 state.blocks.push(Block {
                     len: n as u32,
                     breaks: breaks as u32,
+                    kinds,
                 });
                 state.covered += n as u64;
             }
         }
-        let done = state.done() || state.error.is_some();
+        let done = state.done() && state.holes == 0 || state.error.is_some();
         if done && std::mem::take(&mut first) && metrics::enabled() {
             let ms = started.elapsed().as_secs_f64() * 1000.0;
             let at = state.covered;
@@ -542,6 +612,37 @@ mod tests {
     }
 
     #[test]
+    fn the_kinds_of_line_breaks_are_known() {
+        let mut bytes = vec![b'x'; BLOCK + 10];
+        (bytes[BLOCK - 1], bytes[BLOCK]) = (b'\r', b'\n');
+        for (last, want) in [
+            (b'x', [true, false, false]),
+            (b'\n', [true, true, false]),
+            (b'\r', [true, false, true]),
+        ] {
+            bytes[BLOCK + 9] = last;
+            let rig = rig(bytes.clone(), Encoding::Utf8);
+            assert_eq!(rig.line(BLOCK as u64 + 8), 2);
+            assert_eq!(rig.wait(|i| i.settled().then(|| i.kinds())), want);
+        }
+    }
+
+    #[test]
+    fn both_ways_find_the_same_kinds() {
+        // All sequences of five; the slow way sees them as UTF-16.
+        for number in 0..3_usize.pow(5) {
+            let at = |i: u32| b"x\r\n"[number / 3_usize.pow(i) % 3];
+            let bytes: Vec<u8> = (0..5).map(at).collect();
+            let wide: Vec<u8> = bytes.iter().flat_map(|&b| [b, 0]).collect();
+            for (limit, after_cr) in [(4, false), (4, true), (5, false), (5, true)] {
+                let fast = count_kinds(Encoding::Utf8, &bytes, limit, after_cr);
+                let slow = count_kinds(Encoding::Utf16Le, &wide, 2 * limit, after_cr);
+                assert_eq!(fast, slow, "{bytes:?} {limit} {after_cr}");
+            }
+        }
+    }
+
+    #[test]
     fn utf16_counts_units_not_bytes() {
         // U+0A0A has two bytes that look like line feeds.
         let text: Vec<u8> = "a\u{A0A}\r\nb\n"
@@ -602,6 +703,14 @@ mod tests {
                     }
                 };
                 assert_eq!(line, expected, "round {round} {encoding:?} {change:?}");
+                if round % 8 == 7 {
+                    while !rig.index.settled() {
+                        rig.woken.recv_timeout(Duration::from_secs(10)).unwrap();
+                    }
+                    let now = count_kinds(encoding, &bytes, bytes.len(), false).1;
+                    let known = [1, 2, 4].map(|bit| now & bit > 0);
+                    assert_eq!(rig.index.kinds(), known, "round {round}");
+                }
             }
         }
     }

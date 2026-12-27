@@ -26,7 +26,7 @@ try {
         Check 'and so does the text' (WaitFor { (ViewText $textView).Contains($m.text) }) "caret at '$(AtCaret $textView)'"
         if ($at -eq 1099511627824) { (Picture 'jump-split').Dispose() }
     }
-    Check 'while lines are still being counted' ((Status)[5] -like 'Counting lines * %') "status='$((Status) -join '|')'"
+    Check 'while lines are still being counted' ((Status)[6] -like 'Counting lines * %') "status='$((Status) -join '|')'"
     Chord 0x11 0x23
     Check 'Ctrl+End goes to the end' (WaitFor { (Offset) -eq 2TB }) "offset=$(Offset)"
     Check 'whose row is the last one' ((ViewText $hexView).TrimEnd() -match '\n1FFFFFFFFF0: [^\n]+$') "text='$((ViewText $hexView) -split "`n" | Select-Object -Last 2)'"

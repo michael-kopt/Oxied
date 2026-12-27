@@ -5,7 +5,8 @@ An early build. Not for daily use: keep copies of files that matter.
 - Opens files from the command line, Explorer, the file dialog and by dropping
 - Shows files of any size as text, hex or both, one tab per file
 - Goes to any offset or line; tells offset, line, selection and exact length
-- UTF-8, UTF-16 and Windows-1252, recognized or chosen from the menu
+- Reads and writes UTF-8, UTF-16 and 48 other character sets, and converts
+  between them after a check; names, keeps and converts line endings
 - Rows of 8 to 32 bytes in groups of 1 to 8; lines can wrap
 - Screen readers can read both views
 - Edits bytes and text in files of any size, with one undo history
@@ -16,5 +17,5 @@ An early build. Not for daily use: keep copies of files that matter.
 - Notices when another program changes an open file
 - Light and Dark follow Windows; contrast themes are respected
 
-Not there yet: search, and other encodings.
+Not there yet: search.
 In text, a line of more than 4,096 characters continues on the next row.

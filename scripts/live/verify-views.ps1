@@ -77,10 +77,10 @@ try {
     $code = Quit; Check 'it closes cleanly' ($code -eq 0) "exit=$code"
 
     Launch $old, $utf16
-    Check 'UTF-16 is recognized' ((WaitOpened 'utf16.txt') -and (Status)[4] -eq 'UTF-16 LE' -and (First $textView) -eq 'Grüße') "status='$((Status) -join '|')' first='$(First $textView)'"
+    Check 'UTF-16 is recognized' ((WaitOpened 'utf16.txt') -and (Status)[4] -eq 'UTF-16 LE BOM' -and (First $textView) -eq 'Grüße') "status='$((Status) -join '|')' first='$(First $textView)'"
     Chord 0x11 0x09
-    Check 'and text that is not UTF-8' ((WaitOpened 'old.txt') -and (Status)[4] -eq 'Windows-1252' -and (First $textView) -eq 'Ïðè') "status='$((Status) -join '|')' first='$(First $textView)'"
-    Choose 140
+    Check 'and text that is not UTF-8' ((WaitOpened 'old.txt') -and (Status)[4] -eq 'Windows-1252 (guess)' -and (First $textView) -eq 'Ïðè') "status='$((Status) -join '|')' first='$(First $textView)'"
+    Choose 200
     Check 'another encoding can be chosen' (WaitFor { (Status)[4] -eq 'UTF-8' -and (First $textView) -eq ([string][char]0xFFFD * 3) }) "first='$(First $textView)'"
     $code = Quit; Check 'it closes cleanly after that' ($code -eq 0) "exit=$code"
 } catch { Check 'the script ran to its end' $false "$_ at line $($_.InvocationInfo.ScriptLineNumber)" }

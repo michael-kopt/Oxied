@@ -1,3 +1,3 @@
 # The live suites in the order they run. Each is verify-<name>.ps1 and takes
 # -Exe and -Root.
-$Suites = @('open', 'jump', 'views', 'edit', 'input', 'change', 'session', 'save', 'crash', 'external')
+$Suites = @('open', 'jump', 'views', 'edit', 'input', 'change', 'session', 'save', 'crash', 'external', 'encoding')

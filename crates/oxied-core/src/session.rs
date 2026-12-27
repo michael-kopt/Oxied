@@ -51,7 +51,6 @@ impl Session {
                 Show::Both => "both",
                 Show::One(view) => NAMES[view as usize],
             };
-            let encoding = Encoding::ALL.iter().position(|e| *e == look.encoding);
             out.push_str(&format!(
                 "show={show}\nfocus={}\ncaret={}\nanchor={}\ntop={} {}\nleft={} {}\n",
                 NAMES[look.focus as usize],
@@ -63,8 +62,9 @@ impl Session {
                 look.left[1],
             ));
             out.push_str(&format!(
-                "encoding={}\nwrap={}\nlinked={}\nrow={}\ngroup={}\noverwrite={} {}\n",
-                Encoding::ALL[encoding.unwrap_or(0)].label(),
+                "encoding={}\nunsure={}\nwrap={}\nlinked={}\nrow={}\ngroup={}\noverwrite={} {}\n",
+                look.encoding.label(),
+                u8::from(look.unsure),
                 u8::from(look.wrap),
                 u8::from(look.linked),
                 look.format.row,
@@ -140,7 +140,8 @@ fn look<'a>(find: &impl Fn(&str) -> Option<&'a str>) -> Option<Look> {
         anchor: find("anchor")?.parse().ok()?,
         top: pair(find("top")?)?,
         left: pair(find("left")?)?,
-        encoding: Encoding::ALL.into_iter().find(|e| e.label() == encoding)?,
+        encoding: Encoding::find(encoding)?,
+        unsure: on("unsure"),
         wrap: on("wrap"),
         linked: on("linked"),
         format: Format {
@@ -164,7 +165,8 @@ mod tests {
             anchor: 7,
             top: [3, 4],
             left: [0, 9],
-            encoding: Encoding::ALL[2],
+            encoding: Encoding::Koi8U,
+            unsure: true,
             wrap: true,
             linked: false,
             format: Format { row: 24, group: 4 },

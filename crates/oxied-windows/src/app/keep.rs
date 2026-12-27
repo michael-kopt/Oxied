@@ -9,6 +9,7 @@ use std::thread;
 use std::time::Instant;
 
 use oxied_core::document::Moved;
+use oxied_core::editor::Input;
 use oxied_core::patch::{self, Pending, State as Patched};
 use oxied_core::pieces::{ORIGINAL, Piece};
 use oxied_core::recovery::{self, Name, Recorder, Recovered, Trouble};
@@ -24,7 +25,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, w};
 
-use super::{App, Arrived, Loaded, WM_APP_LOADED, WM_APP_SAVED, load, post};
+use super::{
+    App, Arrived, Loaded, SAVE, SAVE_AS, SAVE_CLOSE, WM_APP_LOADED, WM_APP_SAVED, load, post,
+};
 use crate::file_dialog;
 use crate::files::{self, FILES};
 
@@ -398,6 +401,19 @@ impl App {
             editor.borrow_mut().tell("Nothing to save");
             self.refresh_status();
             return;
+        }
+        if self.settings.borrow().final_newline {
+            // Does nothing where one is, or where none belongs.
+            self.input(Input::EndLine);
+            if editor.borrow().typing() {
+                let command = match (other_name, close) {
+                    (true, _) => SAVE_AS,
+                    (_, true) => SAVE_CLOSE,
+                    _ => SAVE,
+                };
+                self.later.borrow_mut().push(command);
+                return;
+            }
         }
         let target = if other_name || untitled {
             let start = if untitled {
@@ -807,6 +823,7 @@ impl App {
         self.reloading.borrow_mut().remove(&id);
         self.looks.borrow_mut().remove(&id);
         self.conflicts.borrow_mut().remove(&id);
+        self.stop_converting(id);
         if let Some(recorder) = &self.recorder {
             recorder.discard(tab.key);
         }

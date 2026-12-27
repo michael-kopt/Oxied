@@ -17,6 +17,10 @@ pub struct Settings {
     /// Files up to this size are copied before they are edited.
     pub copy_limit: u64,
     pub auto_reload: bool,
+    /// Text gets a line break at the end when it is saved.
+    pub final_newline: bool,
+    /// The code page that ANSI means, if that was chosen.
+    pub ansi: Option<u32>,
     text: String,
 }
 
@@ -30,6 +34,8 @@ keep_after_ms=1000
 copy_limit_mb=64
 # Read files again without asking when another program changes them
 auto_reload=0
+# Add a line break at the end when a text without one is saved
+final_newline=0
 ";
 
 impl Default for Settings {
@@ -51,6 +57,8 @@ impl Settings {
             keep_after: Duration::from_millis(after),
             copy_limit: find("copy_limit_mb").unwrap_or(64).min(1 << 20) << 20,
             auto_reload: find("auto_reload") == Some(1),
+            final_newline: find("final_newline") == Some(1),
+            ansi: find("ansi").and_then(|page| page.try_into().ok()),
             text: text.to_owned(),
         }
     }
@@ -79,6 +87,10 @@ impl Settings {
     pub fn save(&mut self, path: &Path) -> io::Result<()> {
         self.set("session", u64::from(self.session));
         self.set("auto_reload", u64::from(self.auto_reload));
+        self.set("final_newline", u64::from(self.final_newline));
+        if let Some(page) = self.ansi {
+            self.set("ansi", page.into());
+        }
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder)?;
         }
@@ -113,7 +125,7 @@ mod tests {
         let text = fs::read_to_string(&path).unwrap();
         assert_eq!(
             text,
-            "# mine\nsession=0\ncopy_limit_mb=1\nfuture=x\nauto_reload=1\n"
+            "# mine\nsession=0\ncopy_limit_mb=1\nfuture=x\nauto_reload=1\nfinal_newline=0\n"
         );
         assert!(Settings::load(&path).auto_reload);
         settings.session = true;

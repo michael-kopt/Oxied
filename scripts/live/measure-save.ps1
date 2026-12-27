@@ -1,6 +1,5 @@
 # How long saving takes, and what keeping changes costs while somebody types, for
-# section 5 of the plan. Run with a release build, on a real PC:
-#   pwsh -STA -File scripts\live\measure-save.ps1 [-Exe <path>] [-Size 1GB]
+# section 5 of the plan. For run-vm.ps1 -Names measure-save.
 # It needs twice the size on the disk.
 param([string]$Exe, [string]$Root, [long]$Size = 1GB, [int]$Saves = 5)
 . (Join-Path $PSScriptRoot 'guard.ps1')

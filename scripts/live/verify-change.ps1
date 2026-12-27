@@ -12,7 +12,7 @@ $old = -join (1..3000 | ForEach-Object { "old $_`n" }); $new = -join (1..3000 | 
 [IO.File]::WriteAllText($text, $old)
 $f = [IO.File]::Create($big); $f.SetLength(65MB); $f.Close()
 function First { ((ViewText $textView) -split "`n")[0].Trim() }
-function State { (Status)[5] }
+function State { (Status)[6] }
 try {
     Launch $text
     [void](WaitOpened 'text.txt'); GoTo ':2000'; [void](WaitFor { (Status)[2] -match '^Line 2,000' })

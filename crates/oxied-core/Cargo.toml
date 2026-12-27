@@ -8,3 +8,7 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+# The tables of the Chinese, Japanese and Korean encodings.
+encoding_rs.workspace = true

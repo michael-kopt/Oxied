@@ -16,9 +16,9 @@ try {
     Launch '--no-session', $huge
     [void](WaitOpened 'huge.bin'); $before = Length
     Chord 0x11 0x24; $first = BytesAt 0 8
-    Check 'a binary file starts in overwrite mode' ((Status)[6] -eq 'OVR') "status='$((Status) -join '|')'"
+    Check 'a binary file starts in overwrite mode' ((Status)[7] -eq 'OVR') "status='$((Status) -join '|')'"
     Chord @() 0x2D
-    Check 'Insert changes to insert mode' (WaitFor { (Status)[6] -eq 'INS' }) "status='$((Status) -join '|')'"
+    Check 'Insert changes to insert mode' (WaitFor { (Status)[7] -eq 'INS' }) "status='$((Status) -join '|')'"
     Keys '4f'
     Check 'a byte is inserted at the start' (WaitFor { (BytesAt 0 9) -eq "O$first" }) "'$(BytesAt 0 9)'"
     Check 'the file is one byte longer' ((Length) -ne $before) "'$(Length)'"

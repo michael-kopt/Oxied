@@ -7,6 +7,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::added::Added;
+use crate::encoding::Encoding;
 use crate::pages::{Bytes, Miss, Originals, PAGE, Pager};
 use crate::pieces::{ADDED, ORIGINAL, Piece, Pieces};
 use crate::recovery::Log;
@@ -79,6 +80,15 @@ pub enum Kind {
 
 /// The caret, and where the selection started.
 pub type Marks = (u64, u64);
+
+/// How the content is read as text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reading {
+    pub encoding: Encoding,
+    /// After the byte-order mark.
+    pub start: u64,
+    pub line_break: &'static str,
+}
 
 /// A range of the content that was replaced by pieces of the store.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -153,6 +163,8 @@ struct Step {
     changes: Vec<Change>,
     kind: Kind,
     marks: (Marks, Marks),
+    /// Before and after a conversion.
+    readings: Option<(Reading, Reading)>,
 }
 
 pub struct Document {
@@ -420,9 +432,51 @@ impl Document {
             });
             pieces = pieces.replace(edit.range, piece.as_slice());
         }
-        if changes.is_empty() {
-            return Ok(changes);
+        if !changes.is_empty() {
+            self.step(pieces, &changes, kind, marks, None);
         }
+        Ok(changes)
+    }
+
+    /// Puts pieces of the store in the place of a range, which are read in
+    /// another way from now on. This is a step of its own.
+    pub fn convert(
+        &mut self,
+        range: Range<u64>,
+        parts: &[Piece],
+        marks: (Marks, Marks),
+        readings: (Reading, Reading),
+    ) -> Vec<Change> {
+        let change = Change {
+            at: range.start,
+            removed: range.end - range.start,
+            inserted: length(parts),
+        };
+        let pieces = self.pieces.replace(range, parts);
+        self.step(pieces, &[change], Kind::Alone, marks, Some(readings));
+        self.open = false;
+        vec![change]
+    }
+
+    /// How the content is to be read when the last step is taken back, if
+    /// that changes with it; and the same for the next one.
+    pub fn readings(&self) -> [Option<Reading>; 2] {
+        let last = self.at.checked_sub(1).and_then(|at| self.steps.get(at));
+        let next = self.steps.get(self.at);
+        [
+            last.and_then(|step| Some(step.readings?.0)),
+            next.and_then(|step| Some(step.readings?.1)),
+        ]
+    }
+
+    fn step(
+        &mut self,
+        pieces: Pieces,
+        changes: &[Change],
+        kind: Kind,
+        marks: (Marks, Marks),
+        readings: Option<(Reading, Reading)>,
+    ) {
         self.steps.truncate(self.at);
         if self.saved.is_some_and(|saved| saved > self.at) {
             self.saved = None;
@@ -432,12 +486,12 @@ impl Document {
         {
             saving.step = None;
         }
-        let (at, tail) = hull(self.len(), &changes);
+        let (at, tail) = hull(self.len(), changes);
         let removed = self.pieces.parts(at..self.len() - tail);
         let inserted = pieces.parts(at..pieces.len() - tail);
         if self.open
             && kind != Kind::Alone
-            && let (Some(last), [change]) = (self.steps.last_mut(), &changes[..])
+            && let (Some(last), [change]) = (self.steps.last_mut(), changes)
             && last.kind == kind
             && let [old] = &mut last.changes[..]
             && let Some(both) = old.join(*change)
@@ -448,21 +502,21 @@ impl Document {
             last.inserted = pieces.parts(both.at..both.at + both.inserted);
             last.marks.1 = marks.1;
             self.splice(at, length(&removed), &inserted);
-            return Ok(changes);
+            return;
         }
         self.steps.push(Step {
             at,
             removed: removed.clone(),
             inserted: inserted.clone(),
-            changes: changes.clone(),
+            changes: changes.to_vec(),
             kind,
             marks,
+            readings,
         });
         self.at += 1;
         self.open = true;
         self.before = self.pieces.clone();
         self.splice(at, length(&removed), &inserted);
-        Ok(changes)
     }
 
     /// Takes the last step back. Returns what changed, and where the caret

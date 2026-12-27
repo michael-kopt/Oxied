@@ -9,7 +9,7 @@ if (Test-Path $fx) { icacls $fx /reset /T /Q | Out-Null }
 Remove-Item $fx -Recurse -Force -ErrorAction SilentlyContinue; [void][IO.Directory]::CreateDirectory($fx)
 $text = "$fx\text.txt"; $big = "$fx\big.bin"
 function Bytes([string]$path) { [Convert]::ToHexString([IO.File]::ReadAllBytes($path)) }
-function Saved { WaitFor { (Title) -notmatch '^\*' -and (Status)[5] -eq '' } 20000 }
+function Saved { WaitFor { (Title) -notmatch '^\*' -and (Status)[6] -eq '' } 20000 }
 function Unfinished { @(Get-ChildItem $fx -Filter *.ox-new -Recurse -Force).Count }
 function Hash([string]$path) { $f = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite, Delete'); try { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($f)) } finally { $f.Close() } }
 function FileId([string]$path) { (fsutil file queryFileID $path) -join '' }

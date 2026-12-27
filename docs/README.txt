@@ -37,6 +37,28 @@ here. If one is writing to it already, the program offers to copy it.
 When another program changes an open file, the program offers to read it
 again. Until then it shows nothing of the new content.
 
+ENCODINGS AND LINE ENDINGS
+
+The status bar names the encoding and the line endings. "(guess)" means that
+the file does not say it: it has no byte-order mark and is not UTF-8. Bytes
+that are no characters show as a sign of their own and stay what they are.
+
+The upper part of the Encoding menu reads the same bytes in another way and
+changes nothing. "Convert to" writes the content anew in another encoding. It
+looks at everything first and asks; Ctrl+Z takes it back, and the file changes
+only when you save. If there are characters that the other encoding does not
+have, nothing is converted, and you are told what they are and where. Choosing
+a conversion again while one is running stops it.
+
+Convert Line Endings makes all of them the same. Otherwise they stay as they
+are, also when they are mixed. End with a Line Break When Saving adds one to a
+text that has none at the end.
+
+ANSI is the code page that Windows uses for older programs. If you need
+another one, choose it under Character Sets, and then Use the Current One as
+ANSI. A large conversion needs free space for the new content in
+%LOCALAPPDATA%\Oxied, twice with what is kept for a crash.
+
 SAVING
 
 Ctrl+S writes the whole content to a new file beside the old one, reads it
@@ -82,7 +104,8 @@ have temporary files in %LOCALAPPDATA%\Oxied\edits.
 SETTINGS
 
 They are in %APPDATA%\Oxied\ox.ini, or in a file ox.ini beside ox.exe if
-there is one. keep_after_ms is how long a change may wait before it is kept.
+there is one. keep_after_ms is how long a change may wait before it is kept,
+ansi the number of the code page that ANSI means.
 
 START
 

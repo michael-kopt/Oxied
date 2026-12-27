@@ -21,7 +21,7 @@ try {
 
     Edited; Remove-Item $text; Launch -Keep; [void](Shown)
     $all = Everything; Check 'the changes to a deleted file are there, with its bytes' ($all -ceq 'xold') "'$all'"
-    Check 'and it is named so' (WaitFor { (Status)[5] -eq 'Not on disk' }) "'$((Status) -join '|')'"
+    Check 'and it is named so' (WaitFor { (Status)[6] -eq 'Not on disk' }) "'$((Status) -join '|')'"
     Chord 0x11 0x53; Check 'it can be saved again' (WaitFor { (Test-Path $text) -and (Read-All) -ceq 'xold' -and (Title) -eq 'text.txt - Oxied' }) "'$(Title)'"
     $code = Quit
 

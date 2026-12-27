@@ -1,7 +1,5 @@
-# How fast the views scroll and jump, for section 5 of the plan. Run with a
-# release build, on a real PC and not in a virtual machine. It shows a
-# maximized window but takes neither the keyboard nor the mouse:
-#   pwsh -File scripts\live\measure-views.ps1 [-Exe <path>] [-Seconds 5] [-Jumps 200]
+# How fast the views scroll and jump, for section 5 of the plan. For run-vm.ps1
+# -Names measure-views. The machine draws without a real graphics card.
 # Turns of the wheel come faster than it can paint, so the paints per second
 # are the most it can do. The files are warm: Windows has them in its cache.
 param([string]$Exe, [string]$Root, [int]$Seconds = 5, [int]$Jumps = 200)

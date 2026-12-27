@@ -7,6 +7,8 @@
 #![forbid(unsafe_code)]
 
 pub mod added;
+mod codepages;
+pub mod convert;
 pub mod digest;
 pub mod document;
 pub mod editor;
