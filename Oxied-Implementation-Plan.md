@@ -144,15 +144,37 @@ Only drawing with the processor meets the targets for launch and memory. A full 
 
 ### M1 — Read a huge file before indexing it
 
-- [ ] Implement a read-only source, cancelable page requests, cache eviction and revision-tagged responses. Run all potentially blocking I/O off the UI thread.
-- [ ] Decide how Direct2D draws, see the baselines in M0. Measure scrolling in a maximized window.
-- [ ] Draw offsets, hexadecimal bytes and a character gutter. Add configurable row width and grouping. Support absolute decimal and hexadecimal offsets, signed relative jumps and end-relative jumps.
-- [ ] Add a plain-text viewport with horizontal scrolling, optional wrapping and incremental line indexing. Lay out a bounded segment of an exceptionally long line. Show byte offset when the line number is still unknown.
-- [ ] Add a text/hex toggle and split view. Suggest hex for likely binary data, with manual override. Show file length, offset, selection size and indexing progress.
-- [ ] Support UTF-8, UTF-16 LE, UTF-16 BE and Windows-1252 in M1 to M3, the set that Ferrum's viewer already detects. All other encodings arrive in M4.
-- [ ] Give the viewport a UI Automation provider: the text pattern for text view, and offset, byte value and character for hex view. Expose only the visible range and the selection, so a screen reader cannot trigger a full scan. Design this with the viewport, because it is hard to add later.
+- [x] Implement a read-only source, cancelable page requests, cache eviction and revision-tagged responses. Run all potentially blocking I/O off the UI thread.
+  *(Done: `pages.rs`. Each file has a reading thread of its own, so a silent server holds up nothing else. All files share a cache of 128 MiB. The views name the pages they need now, and pages scrolled past are never read.)*
+- [x] Decide how Direct2D draws, see the baselines in M0. Measure scrolling in a maximized window.
+  *(Done: the processor draws, into one lasting bitmap. Rows that stay are moved on screen and only the others are painted. See the measurements below.)*
+- [x] Draw offsets, hexadecimal bytes and a character gutter. Add configurable row width and grouping. Support absolute decimal and hexadecimal offsets, signed relative jumps and end-relative jumps.
+  *(Done: `jump.rs`, and Ctrl+G. Rows of 8, 16, 24 or 32 bytes, in groups of 1, 2, 4 or 8.)*
+- [x] Add a plain-text viewport with horizontal scrolling, optional wrapping and incremental line indexing. Lay out a bounded segment of an exceptionally long line. Show byte offset when the line number is still unknown.
+  *(Done: `rows.rs` and `lines.rs`. Rows end after 4,096 columns when lines do not wrap. The start of a line is looked for in 64 KiB at most; in a longer line, rows start anywhere. Lines are counted at about 1 GB a second, at low priority, and one number is kept per MiB.)*
+- [x] Add a text/hex toggle and split view. Suggest hex for likely binary data, with manual override. Show file length, offset, selection size and indexing progress.
+  *(Done: F7, F8 and F9. Both views share the caret and the selection, and scroll together unless that is turned off. The line between them cannot be moved yet; the hex view gets the width it needs.)*
+- [x] Support UTF-8, UTF-16 LE, UTF-16 BE and Windows-1252 in M1 to M3, the set that Ferrum's viewer already detects. All other encodings arrive in M4.
+  *(Done: `encoding.rs`. The encoding is recognized, or chosen from the menu.)*
+- [x] Give the viewport a UI Automation provider: the text pattern for text view, and offset, byte value and character for hex view. Expose only the visible range and the selection, so a screen reader cannot trigger a full scan. Design this with the viewport, because it is hard to add later.
+  *(Done: `uia.rs`. A byte takes the place of a character and reads as `41 A`; the first of a row has the offset before it.)*
 
 **Exit check.** In a sparse 2 TiB fixture, jump directly to markers around 4 GiB, 1 TiB and the last byte. Verify the values in both views before the scan completes. Repeat with a single-line text fixture larger than the cache. Narrator reads the current line and the current byte. Record the measurements in section 5.
+
+**Measured, 27 December 2026** (`measure.ps1` and `measure-views.ps1`, same PC as in M0, release build, a view of 3440 × 1160 pixels, files in the cache of Windows):
+
+| Measurement | Median | 95 % | Target |
+|---|---|---|---|
+| Start to empty window | 92 ms | 100 ms | 200 ms |
+| Start to the text of a small file | 110 ms | 123 ms | |
+| Private memory with a small file | 17 MB | 17 MB | 50 MiB |
+| One paint while scrolling text / hex | 2.9 / 2.9 ms | 3.8 / 4.0 ms | 8.3 ms |
+| Paints a second while the wheel never rests, text / hex | 117 / 118 | | 120 |
+| Random jump in 200 MiB, until painted | 6.3 ms | 10.3 ms | 20 ms |
+
+The program itself waits 7 ms between two pictures; what the display shows was not recorded. The graphics card held 120 a second, too, but took about 95 MB more. Characters outside ASCII make DirectWrite load its text layout, which costs about 100 ms once.
+
+**State of the exit check.** The suite `jump` finds all eight markers of the 2 TiB file in both views while lines are still counted, and the right words in a single line of 200 MiB. Suites `open`, `jump` and `views` pass in the virtual machine, 91 checks. They read the current line and byte as a screen reader does. Open: listening to Narrator by hand, a populated file of 100 GB or more, a cold cache, and display scaling other than 100 %.
 
 ### M2 — Edit bytes with one undo history
 

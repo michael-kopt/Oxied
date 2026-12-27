@@ -8,13 +8,19 @@ mod app;
 #[cfg(windows)]
 mod chrome;
 #[cfg(windows)]
+mod draw;
+#[cfg(windows)]
 mod file_dialog;
+#[cfg(windows)]
+mod goto;
 #[cfg(windows)]
 mod menu_bar;
 #[cfg(windows)]
 mod palette;
 #[cfg(windows)]
 mod timing;
+#[cfg(windows)]
+mod uia;
 #[cfg(windows)]
 mod viewport;
 

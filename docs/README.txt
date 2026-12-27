@@ -1,9 +1,24 @@
 OXIED
 
 A text and hex editor for files of any size, for Windows 11 on x64
-processors. This is an early build: it opens files and shows their first
-bytes. It cannot scroll, edit or save yet.
+processors. This is an early build: it shows files as text and hex. It
+cannot edit, search or save yet.
 
+
+VIEWS
+
+Text opens as text, everything else as hex. F7, F8 and F9 choose text, hex or
+both side by side, where one caret and selection serve both.
+
+Ctrl+G goes to an offset or a line at once, even in a file of terabytes:
+
+    1234  0x4D2  4D2h     an offset from the start
+    +16  -0x10            from the caret
+    end  end-16           from the end
+    :120                  line 120
+
+A line number needs the lines before it counted, about a gigabyte in a second.
+The status bar shows how far that is, and offsets work meanwhile.
 
 START
 

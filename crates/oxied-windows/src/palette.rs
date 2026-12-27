@@ -7,8 +7,8 @@ use oxied_core::theme::{self, Colors};
 use windows::Win32::Foundation::{COLORREF, HWND};
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
-    COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_WINDOW, COLOR_WINDOWTEXT,
-    GetSysColor, SYS_COLOR_INDEX,
+    COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT,
+    COLOR_WINDOW, COLOR_WINDOWTEXT, GetSysColor, SYS_COLOR_INDEX,
 };
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
@@ -34,6 +34,8 @@ pub struct Palette {
     pub bar_text: COLORREF,
     pub line: COLORREF,
     pub accent: COLORREF,
+    /// Text on the accent, for a selection.
+    pub selected: COLORREF,
 }
 
 impl Palette {
@@ -49,6 +51,7 @@ impl Palette {
                 bar_text: system(COLOR_BTNTEXT),
                 line: system(COLOR_BTNTEXT),
                 accent: system(COLOR_HIGHLIGHT),
+                selected: system(COLOR_HIGHLIGHTTEXT),
             }
         } else if windows_is_dark() {
             Self::from_colors(Kind::Dark, &theme::DARK)
@@ -67,6 +70,7 @@ impl Palette {
             bar_text: from_rgb(colors.bar_text),
             line: from_rgb(colors.line),
             accent: from_rgb(colors.accent),
+            selected: from_rgb(colors.selected),
         }
     }
 

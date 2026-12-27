@@ -1,75 +1,206 @@
-//! The editor area, drawn with Direct2D and DirectWrite. For now it shows the
-//! first rows of a file as hex; it neither scrolls nor edits.
+//! One view of a file, drawn with Direct2D and DirectWrite: its rows, caret,
+//! scroll bars, keys and mouse. What they mean is up to the core.
 
 use std::cell::{Cell, RefCell};
-use std::sync::Arc;
-use std::time::Instant;
+use std::ops::Range;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
-use oxied_core::hex::{self, ROW};
+use oxied_core::editor::{Command, Editor, Frame, HexRow, Move, Rows, Size, View};
+use oxied_core::hex::{self, Format};
 use oxied_core::metrics;
-use windows::Win32::Foundation::{
-    COLORREF, D2DERR_RECREATE_TARGET, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM,
-};
+use oxied_core::pages::Miss;
+use oxied_core::rows::MAX_ROW;
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_PROPERTIES,
-    D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget,
-};
-use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_MEASURING_MODE_NATURAL, DWRITE_TEXT_METRICS,
-    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
+    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_RENDER_TARGET_PROPERTIES,
+    D2D1CreateFactory, ID2D1Factory, ID2D1RenderTarget,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-use windows::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
+use windows::Win32::Graphics::Gdi::{
+    BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CreateRectRgn, DIB_RGB_COLORS, DeleteObject,
+    EndPaint, GetRegionData, GetUpdateRect, GetUpdateRgn, HDC, InvalidateRect, InvalidateRgn,
+    NULLREGION, OffsetRgn, PAINTSTRUCT, RGNDATAHEADER, SetDIBitsToDevice, UpdateWindow,
+    ValidateRect,
+};
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGR, IWICBitmap, IWICImagingFactory,
+    WICBitmapCacheOnLoad, WICBitmapLockRead, WICRect,
+};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::UI::Controls::{SetScrollInfo, SetWindowTheme, ShowScrollBar};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_DOWN,
+    VK_END, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_SHIFT, VK_UP,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_DBLCLKS, CreateWindowExW, DefWindowProcW, GWLP_USERDATA, GetClientRect, GetParent,
-    GetWindowLongPtrW, IDC_ARROW, LoadCursorW, PostMessageW, RegisterClassExW, SendMessageW,
-    SetWindowLongPtrW, WINDOW_EX_STYLE, WM_APP, WM_DROPFILES, WM_ERASEBKGND, WM_LBUTTONDOWN,
-    WM_NCDESTROY, WM_PAINT, WM_SIZE, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_VISIBLE,
+    CS_DBLCLKS, CreateCaret, CreateWindowExW, DefWindowProcW, DestroyCaret, GWLP_USERDATA,
+    GetClientRect, GetCursorPos, GetParent, GetScrollInfo, GetWindowLongPtrW, IDC_IBEAM, KillTimer,
+    LoadCursorW, PostMessageW, RegisterClassExW, SB_BOTTOM, SB_HORZ, SB_LINEDOWN, SB_LINEUP,
+    SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLINFO, SIF_ALL,
+    SIF_DISABLENOSCROLL, SIF_TRACKPOS, SPI_GETWHEELSCROLLLINES, SW_HIDE, SW_INVALIDATE, SW_SHOWNA,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ScrollWindowEx, SendMessageW, SetCaretPos, SetTimer,
+    SetWindowLongPtrW, ShowCaret, ShowWindow, SystemParametersInfoW, WINDOW_EX_STYLE, WM_APP,
+    WM_CAPTURECHANGED, WM_DESTROY, WM_DROPFILES, WM_ERASEBKGND, WM_GETOBJECT, WM_HSCROLL,
+    WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_SIZE, WM_TIMER,
+    WM_VSCROLL, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_HSCROLL, WS_VSCROLL,
 };
 use windows::core::{PCWSTR, Result, w};
 
+use crate::draw::{Brushes, Fonts, Line, color};
 use crate::palette::Palette;
+use crate::uia;
 
 /// Sent to the parent when content is on screen for the first time; wParam is
 /// the number that [`Viewport::show`] gave it.
 pub const WM_APP_PAINTED: u32 = WM_APP + 1;
+/// Sent to the parent when a command changed the editor.
+pub const WM_APP_CHANGED: u32 = WM_APP + 3;
+/// Sent to the parent when this view got the keyboard.
+pub const WM_APP_FOCUSED: u32 = WM_APP + 4;
 const CLASS: PCWSTR = w!("OxiedViewport");
-/// 10 points, in units of 1/96 inch.
-const FONT_SIZE: f32 = 10.0 * 96.0 / 72.0;
 const MARGIN: f32 = 8.0;
+/// Between the columns of the hex view, in characters.
+const GAP: usize = 2;
+/// Bytes that are not there yet leave the old picture up for this long.
+const PATIENCE: u32 = 60;
+const PATIENCE_TIMER: usize = 1;
+/// Scrolls while the mouse is held outside.
+const DRAG_TIMER: usize = 2;
+/// Between two pictures while the user keeps going. A little less than a frame
+/// at 120 Hz, as painting takes some time, too.
+const FRAME: Duration = Duration::from_millis(7);
+/// Steps of the vertical scroll bar.
+const STEPS: u64 = 1 << 30;
 
 #[derive(Debug, Clone)]
 pub enum Content {
     Message(String),
-    /// The start of a file of this length.
-    Bytes {
-        len: u64,
-        first: Arc<Vec<u8>>,
-    },
+    Editor(Rc<RefCell<Editor>>),
 }
 
-struct Fonts {
-    format: IDWriteTextFormat,
-    /// Of one character.
-    width: f32,
-    height: f32,
+/// Where the processor draws. The graphics driver would add 70 MB and 70 ms to
+/// the start, and few rows change at once, see `State::update`. The bitmap
+/// stays, because Direct2D would lose its glyphs with it.
+#[derive(Clone)]
+struct Canvas {
+    bitmap: IWICBitmap,
+    target: ID2D1RenderTarget,
+    size: D2D_SIZE_U,
 }
 
-struct State {
+impl Canvas {
+    /// Copies an area to the same place of a window.
+    fn copy(&self, dc: HDC, area: &RECT) -> Result<()> {
+        let rows = (area.bottom - area.top).max(0);
+        let wide = (area.right - area.left).max(0);
+        if rows == 0 || wide == 0 {
+            return Ok(());
+        }
+        let part = WICRect {
+            X: area.left,
+            Y: area.top,
+            Width: wide,
+            Height: rows,
+        };
+        // SAFETY: the lock is held until the pixels were copied. They are
+        // `rows` lines of `stride` bytes, which the header describes, from
+        // the top down.
+        unsafe {
+            let lock = self.bitmap.Lock(&part, WICBitmapLockRead.0 as u32)?;
+            let stride = lock.GetStride()?;
+            let (mut size, mut pixels) = (0, std::ptr::null_mut());
+            lock.GetDataPointer(&mut size, &mut pixels)?;
+            let info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: (stride / 4) as i32,
+                    biHeight: -rows,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            SetDIBitsToDevice(
+                dc,
+                area.left,
+                area.top,
+                wide as u32,
+                rows as u32,
+                0,
+                0,
+                0,
+                rows as u32,
+                pixels.cast(),
+                &info,
+                DIB_RGB_COLORS,
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Some text of a row.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Part {
+    x: f32,
+    /// Columns of it that are scrolled out.
+    left: usize,
+    text: String,
+    dim: bool,
+    /// The characters that are selected.
+    marked: Range<usize>,
+}
+
+/// One row as it is painted.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Strip {
+    offset: u64,
+    parts: Vec<Part>,
+    /// Where a caret is marked, and how wide; without a width by a line.
+    boxes: Vec<(f32, f32)>,
+}
+
+/// Everything that is painted, but for the caret that blinks.
+#[derive(Debug, Default)]
+struct Picture {
+    strips: Vec<Strip>,
+    /// Where that is, and in which row.
+    caret: Option<(f32, usize)>,
+}
+
+pub struct State {
+    view: View,
+    picture: RefCell<Picture>,
+    /// The picture is not of what the editor has now.
+    stale: Cell<bool>,
     d2d: ID2D1Factory,
-    fonts: Fonts,
-    target: RefCell<Option<ID2D1HwndRenderTarget>>,
+    pub fonts: Fonts,
+    canvas: RefCell<Option<Canvas>>,
     palette: Cell<Palette>,
     content: RefCell<Content>,
     shown: Cell<usize>,
     told: Cell<usize>,
+    /// Paint what is there, even if some is missing.
+    now: Cell<bool>,
+    /// When the last command came, until its result is on screen.
+    asked: Cell<Option<Instant>>,
+    /// The parent was told of a change and has not come to it yet.
+    changed: Cell<bool>,
+    /// When the last picture was started.
+    painted: Cell<Option<Instant>>,
+    /// The last picture had gaps, or was put off for them.
+    missing: Cell<bool>,
+    dragging: Cell<bool>,
+    /// Parts of a wheel's notch, down and to the right.
+    wheel: Cell<(i32, i32)>,
+    announced: RefCell<uia::Announced>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -82,7 +213,7 @@ pub fn register_class(instance: HINSTANCE) -> Result<()> {
         lpfnWndProc: Some(window_proc),
         hInstance: instance,
         // SAFETY: loads a predefined system cursor.
-        hCursor: unsafe { LoadCursorW(None, IDC_ARROW)? },
+        hCursor: unsafe { LoadCursorW(None, IDC_IBEAM)? },
         lpszClassName: CLASS,
         ..Default::default()
     };
@@ -93,20 +224,53 @@ pub fn register_class(instance: HINSTANCE) -> Result<()> {
     Ok(())
 }
 
+/// The columns of the hex view, in characters.
+#[derive(Debug, Clone, Copy)]
+struct HexColumns {
+    digits: usize,
+    bytes: usize,
+    text: usize,
+    end: usize,
+}
+
+fn hex_columns(len: u64, format: Format) -> HexColumns {
+    let digits = hex::offset_digits(len);
+    let bytes = digits + GAP;
+    let text = bytes + format.width() + GAP;
+    HexColumns {
+        digits,
+        bytes,
+        text,
+        end: text + format.row,
+    }
+}
+
 impl Viewport {
-    pub fn create(parent: HWND, instance: HINSTANCE, palette: Palette) -> Result<Self> {
-        // SAFETY: creates objects for this thread, which alone uses them.
-        let state = unsafe {
-            let write: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-            State {
-                d2d: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?,
-                fonts: fonts(&write)?,
-                target: RefCell::new(None),
-                palette: Cell::new(palette),
-                content: RefCell::new(Content::Message(String::new())),
-                shown: Cell::new(0),
-                told: Cell::new(0),
-            }
+    pub fn create(parent: HWND, instance: HINSTANCE, palette: Palette, view: View) -> Result<Self> {
+        let state = State {
+            view,
+            picture: RefCell::default(),
+            stale: Cell::new(true),
+            // SAFETY: creates an object for this thread, which alone uses it.
+            d2d: unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? },
+            fonts: Fonts::new()?,
+            canvas: RefCell::new(None),
+            palette: Cell::new(palette),
+            content: RefCell::new(Content::Message(String::new())),
+            shown: Cell::new(0),
+            told: Cell::new(0),
+            now: Cell::new(true),
+            asked: Cell::new(None),
+            changed: Cell::new(false),
+            painted: Cell::new(None),
+            missing: Cell::new(false),
+            dragging: Cell::new(false),
+            wheel: Cell::new((0, 0)),
+            announced: RefCell::default(),
+        };
+        let name = match view {
+            View::Hex => w!("Hex view"),
+            View::Text => w!("Text view"),
         };
         // SAFETY: the class is registered, `parent` is live. The state is
         // stored before anything can need it, and freed in WM_NCDESTROY.
@@ -114,8 +278,8 @@ impl Viewport {
             let hwnd = CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
                 CLASS,
-                w!("Editor"),
-                WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+                name,
+                WS_CHILD | WS_CLIPSIBLINGS | WS_VSCROLL | WS_HSCROLL,
                 0,
                 0,
                 0,
@@ -134,23 +298,93 @@ impl Viewport {
     /// carry; content that is replaced before it was painted is never told.
     pub fn show(&self, content: Content) -> usize {
         let Some(state) = state(self.0) else { return 0 };
+        // A file's first picture may take a moment; a message never does.
+        state.now.set(matches!(content, Content::Message(_)));
         state.content.replace(content);
         state.shown.set(state.shown.get() + 1);
-        self.repaint();
+        state.fit(self.0);
+        self.refresh();
         state.shown.get()
+    }
+
+    pub fn set_visible(&self, visible: bool) {
+        // SAFETY: a live window of this thread.
+        let _ = unsafe { ShowWindow(self.0, if visible { SW_SHOWNA } else { SW_HIDE }) };
+        if !visible
+            && let Some(state) = state(self.0)
+            && let Some(editor) = state.editor()
+        {
+            editor.borrow_mut().set_size(state.view, Size::default());
+        }
+    }
+
+    /// Shows what the editor has now.
+    pub fn refresh(&self) {
+        let Some(state) = state(self.0) else { return };
+        state.changed.set(false);
+        state.update_bars(self.0);
+        state.renew(self.0);
+        // Windows paints when nothing else is to do, which a fast wheel or a
+        // dragged scroll bar can put off for as long as it moves.
+        if state
+            .painted
+            .get()
+            .is_some_and(|last| last.elapsed() >= FRAME)
+        {
+            // SAFETY: a live window of this thread; no borrow is held.
+            let _ = unsafe { UpdateWindow(self.0) };
+        }
+    }
+
+    /// Something was asked for now; its time counts until it is painted.
+    pub fn asked(&self) {
+        if let Some(state) = state(self.0) {
+            state.asked.set(Some(Instant::now()));
+        }
+    }
+
+    /// Paints again if something was missing the last time.
+    pub fn arrived(&self) {
+        if let Some(state) = state(self.0)
+            && state.missing.get()
+        {
+            state.renew(self.0);
+        }
+    }
+
+    /// The width at which nothing of the hex view is cut off, in pixels.
+    pub fn full_width(&self, len: u64, format: Format) -> i32 {
+        let Some(state) = state(self.0) else { return 0 };
+        let wide = hex_columns(len, format).end as f32 * state.fonts.width + 2.0 * MARGIN;
+        // SAFETY: reads system metrics; no preconditions.
+        let bar = unsafe {
+            use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
+            use windows::Win32::UI::WindowsAndMessaging::SM_CXVSCROLL;
+            GetSystemMetricsForDpi(SM_CXVSCROLL, GetDpiForWindow(self.0))
+        };
+        (wide / scale(self.0)).ceil() as i32 + bar
     }
 
     pub fn set_palette(&self, palette: Palette) {
         if let Some(state) = state(self.0) {
             state.palette.set(palette);
+            state.now.set(true);
         }
+        let theme = if palette.is_dark() {
+            w!("DarkMode_Explorer")
+        } else {
+            w!("Explorer")
+        };
+        // SAFETY: a live window of this thread; the scroll bars change.
+        let _ = unsafe { SetWindowTheme(self.0, theme, None) };
         self.repaint();
     }
 
     /// Makes a new target, which takes the resolution of the display.
     pub fn dpi_changed(&self) {
         if let Some(state) = state(self.0) {
-            state.target.replace(None);
+            state.canvas.replace(None);
+            state.now.set(true);
         }
         self.repaint();
     }
@@ -160,54 +394,89 @@ impl Viewport {
         let _ = unsafe { SetFocus(Some(self.0)) };
     }
 
+    /// Paints everything anew.
     fn repaint(&self) {
+        if let Some(state) = state(self.0) {
+            state.stale.set(true);
+        }
         // SAFETY: as above.
         let _ = unsafe { InvalidateRect(Some(self.0), None, false) };
     }
 }
 
-fn state(hwnd: HWND) -> Option<&'static State> {
+pub fn state(hwnd: HWND) -> Option<&'static State> {
     // SAFETY: null, or the box that lives until WM_NCDESTROY. Callers are on
     // the thread of the window and keep the reference only during a message.
     unsafe { (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const State).as_ref() }
 }
 
-fn fonts(write: &IDWriteFactory) -> Result<Fonts> {
-    // SAFETY: static names; the layout is only measured.
+/// Units of 1/96 inch in a pixel.
+pub fn scale(hwnd: HWND) -> f32 {
+    // SAFETY: reads the resolution of a live window.
+    96.0 / unsafe { GetDpiForWindow(hwnd) }.max(96) as f32
+}
+
+fn pressed(key: VIRTUAL_KEY) -> bool {
+    // SAFETY: reads the state of a key; no preconditions.
+    unsafe { GetKeyState(i32::from(key.0)) < 0 }
+}
+
+fn tell(hwnd: HWND, message: u32, wparam: usize) {
+    // SAFETY: posts plain values to the live parent.
     unsafe {
-        let format = write.CreateTextFormat(
-            w!("Consolas"),
-            None,
-            DWRITE_FONT_WEIGHT_NORMAL,
-            DWRITE_FONT_STYLE_NORMAL,
-            DWRITE_FONT_STRETCH_NORMAL,
-            FONT_SIZE,
-            w!("en-us"),
-        )?;
-        format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-        let sample = write.CreateTextLayout(&[u16::from(b'0'); 10], &format, 1000.0, 100.0)?;
-        let mut metrics = DWRITE_TEXT_METRICS::default();
-        sample.GetMetrics(&mut metrics)?;
-        Ok(Fonts {
-            format,
-            width: metrics.width / 10.0,
-            height: metrics.height.ceil(),
-        })
+        if let Ok(parent) = GetParent(hwnd) {
+            let _ = PostMessageW(Some(parent), message, WPARAM(wparam), LPARAM(0));
+        }
     }
 }
 
-fn color(value: COLORREF) -> D2D1_COLOR_F {
-    let part = |shift: u32| ((value.0 >> shift) & 0xFF) as f32 / 255.0;
-    D2D1_COLOR_F {
-        r: part(0),
-        g: part(8),
-        b: part(16),
-        a: 1.0,
+fn thumb(offset: u64, len: u64) -> i32 {
+    (u128::from(offset) * u128::from(STEPS) / u128::from(len.max(1))).min(u128::from(STEPS)) as i32
+}
+
+/// The rectangles that wait to be painted. Few and wide, as rows are.
+fn update_areas(hwnd: HWND) -> Vec<RECT> {
+    // SAFETY: a live window; the buffer has the size that was asked for and
+    // the alignment of the header, after which the rectangles follow. The
+    // region is freed again.
+    unsafe {
+        let region = CreateRectRgn(0, 0, 0, 0);
+        let _ = GetUpdateRgn(hwnd, region, false);
+        let size = GetRegionData(region, 0, None);
+        let mut data = vec![RECT::default(); (size as usize).div_ceil(size_of::<RECT>())];
+        let read = GetRegionData(region, size, Some(data.as_mut_ptr().cast()));
+        let _ = DeleteObject(region.into());
+        let header = size_of::<RGNDATAHEADER>();
+        if read == 0 || data.is_empty() {
+            return Vec::new();
+        }
+        const { assert!(size_of::<RGNDATAHEADER>() == 2 * size_of::<RECT>()) };
+        let count = (*data.as_ptr().cast::<RGNDATAHEADER>()).nCount as usize;
+        data[header / size_of::<RECT>()..][..count].to_vec()
     }
 }
 
 impl State {
-    fn size(hwnd: HWND) -> D2D_SIZE_U {
+    pub fn view(&self) -> View {
+        self.view
+    }
+
+    /// The editor, if a file is shown.
+    pub fn editor(&self) -> Option<Rc<RefCell<Editor>>> {
+        match &*self.content.borrow() {
+            Content::Editor(editor) => Some(editor.clone()),
+            Content::Message(_) => None,
+        }
+    }
+
+    pub fn message(&self) -> String {
+        match &*self.content.borrow() {
+            Content::Editor(_) => String::new(),
+            Content::Message(message) => message.clone(),
+        }
+    }
+
+    fn pixels(hwnd: HWND) -> D2D_SIZE_U {
         let mut area = RECT::default();
         // SAFETY: measures a live window.
         let _ = unsafe { GetClientRect(hwnd, &mut area) };
@@ -217,18 +486,342 @@ impl State {
         }
     }
 
-    fn target(&self, hwnd: HWND) -> Result<ID2D1HwndRenderTarget> {
-        if let Some(target) = &*self.target.borrow() {
-            return Ok(target.clone());
+    /// Tells the editor how much can be seen.
+    fn fit(&self, hwnd: HWND) {
+        self.fonts.snap(scale(hwnd));
+        let Some(editor) = self.editor() else { return };
+        let (pixels, scale) = (Self::pixels(hwnd), scale(hwnd));
+        let count = |pixels: u32, margins: f32, each: f32| {
+            ((pixels as f32 * scale - margins) / each).floor().max(1.0) as usize
+        };
+        let size = Size {
+            rows: count(pixels.height, MARGIN, self.fonts.height.get()),
+            columns: count(pixels.width, 2.0 * MARGIN, self.fonts.width),
+        };
+        let mut editor = editor.borrow_mut();
+        if editor.shows(self.view) {
+            editor.set_size(self.view, size);
         }
-        // SAFETY: a live window; the structures outlive the call.
-        let target = unsafe {
+    }
+
+    fn update_bars(&self, hwnd: HWND) {
+        let bars = self.editor().map(|editor| {
+            let editor = editor.borrow();
+            let (len, format) = (editor.len(), editor.format());
+            let columns = match self.view {
+                View::Hex => hex_columns(len, format).end,
+                View::Text if editor.wrap() => 0,
+                View::Text => MAX_ROW,
+            };
+            let first = editor.top(self.view);
+            (first, len, columns, editor.left(self.view), format.row)
+        });
+        let (first, len, columns, left, row) = bars.unwrap_or((0, 0, 0, 0, 16));
+        let (pixels, scale) = (Self::pixels(hwnd), scale(hwnd));
+        let rows = (pixels.height as f32 * scale / self.fonts.height.get()) as u64;
+        let seen = ((pixels.width as f32 * scale - 2.0 * MARGIN) / self.fonts.width) as usize;
+        let vertical = SCROLLINFO {
+            cbSize: size_of::<SCROLLINFO>() as u32,
+            fMask: SIF_ALL | SIF_DISABLENOSCROLL,
+            nMax: STEPS as i32 - 1,
+            // As if every row had as many bytes as in the hex view.
+            nPage: (thumb(rows * row as u64, len) as u32).max(1),
+            nPos: thumb(first, len),
+            ..Default::default()
+        };
+        let horizontal = SCROLLINFO {
+            cbSize: size_of::<SCROLLINFO>() as u32,
+            fMask: SIF_ALL,
+            nMax: columns.saturating_sub(1) as i32,
+            nPage: seen.max(1) as u32,
+            nPos: left as i32,
+            ..Default::default()
+        };
+        // SAFETY: a live window; the structures outlive the calls.
+        unsafe {
+            SetScrollInfo(hwnd, SB_VERT, &vertical, true);
+            if columns > seen {
+                SetScrollInfo(hwnd, SB_HORZ, &horizontal, true);
+            }
+            let _ = ShowScrollBar(hwnd, SB_HORZ, columns > seen);
+        }
+    }
+
+    /// Has a new picture made when it is time to paint.
+    fn renew(&self, hwnd: HWND) {
+        self.stale.set(true);
+        // One pixel brings WM_PAINT; the rest is found out there.
+        let pixel = RECT {
+            right: 1,
+            bottom: 1,
+            ..Default::default()
+        };
+        // SAFETY: a live window of this thread.
+        let _ = unsafe { InvalidateRect(Some(hwnd), Some(&pixel), false) };
+    }
+
+    fn tell_change(&self, hwnd: HWND) {
+        if !self.changed.replace(true) {
+            tell(hwnd, WM_APP_CHANGED, 0);
+        }
+    }
+
+    fn command(&self, hwnd: HWND, command: Command) {
+        let Some(editor) = self.editor() else { return };
+        let started = Instant::now();
+        editor.borrow_mut().command(self.view, command);
+        if self.asked.get().is_none() {
+            self.asked.set(Some(started));
+        }
+        self.tell_change(hwnd);
+        if metrics::enabled() {
+            let ms = started.elapsed().as_secs_f64() * 1000.0;
+            metrics::log(format_args!("input {command:?} ms={ms:.2}"));
+        }
+    }
+
+    fn sideways(&self, hwnd: HWND, left: impl Fn(usize) -> usize) {
+        let Some(editor) = self.editor() else { return };
+        let mut editor = editor.borrow_mut();
+        let left = left(editor.left(self.view));
+        let columns = match self.view {
+            View::Hex => hex_columns(editor.len(), editor.format()).end,
+            View::Text => MAX_ROW,
+        };
+        let seen = State::pixels(hwnd).width as f32 * scale(hwnd) - 2.0 * MARGIN;
+        let most = columns.saturating_sub((seen / self.fonts.width) as usize);
+        editor.set_left(self.view, left.min(most));
+        self.tell_change(hwnd);
+    }
+
+    /// `true` when the key means something here.
+    fn key(&self, hwnd: HWND, key: VIRTUAL_KEY) -> bool {
+        let (ctrl, shift) = (pressed(VK_CONTROL), pressed(VK_SHIFT));
+        let to = match key {
+            VK_UP | VK_DOWN if ctrl => {
+                let by = if key == VK_UP { -1 } else { 1 };
+                self.command(hwnd, Command::Scroll(by));
+                return true;
+            }
+            VK_LEFT => Move::Left,
+            VK_RIGHT => Move::Right,
+            VK_UP => Move::Up,
+            VK_DOWN => Move::Down,
+            VK_PRIOR => Move::PageUp,
+            VK_NEXT => Move::PageDown,
+            VK_HOME if ctrl => Move::Start,
+            VK_END if ctrl => Move::End,
+            VK_HOME => Move::RowStart,
+            VK_END => Move::RowEnd,
+            _ => return false,
+        };
+        self.command(hwnd, Command::Move(to, shift));
+        true
+    }
+
+    fn wheel(&self, hwnd: HWND, delta: i32, sideways: bool) {
+        let mut lines = 3u32;
+        // SAFETY: an out-parameter of the size this setting has.
+        let _ = unsafe {
+            SystemParametersInfoW(
+                SPI_GETWHEELSCROLLLINES,
+                0,
+                Some((&raw mut lines).cast()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+        };
+        let rows = self.editor().map_or(1, |_| {
+            (Self::pixels(hwnd).height as f32 * scale(hwnd) / self.fonts.height.get()) as i32
+        });
+        // The largest value stands for a page.
+        let lines = i32::try_from(lines).unwrap_or(rows).clamp(1, rows.max(1));
+        let (mut down, mut right) = self.wheel.get();
+        let part = if sideways { &mut right } else { &mut down };
+        *part += delta * lines;
+        let whole = *part / 120;
+        *part -= whole * 120;
+        self.wheel.set((down, right));
+        if whole == 0 {
+        } else if sideways {
+            let by = whole as isize * 2;
+            self.sideways(hwnd, |left| left.saturating_add_signed(by));
+        } else {
+            self.command(hwnd, Command::Scroll(i64::from(-whole)));
+        }
+    }
+
+    fn scroll(&self, hwnd: HWND, code: i32, bar: bool) {
+        let page = i64::from(Self::pixels(hwnd).height) * 9 / 10;
+        let page = (page as f32 * scale(hwnd) / self.fonts.height.get()) as i64;
+        let mut info = SCROLLINFO {
+            cbSize: size_of::<SCROLLINFO>() as u32,
+            fMask: SIF_ALL | SIF_TRACKPOS,
+            ..Default::default()
+        };
+        let which = if bar { SB_VERT } else { SB_HORZ };
+        // SAFETY: an out-parameter with its size, for a live window.
+        let _ = unsafe { GetScrollInfo(hwnd, which, &mut info) };
+        let track = info.nTrackPos.max(0);
+        if !bar {
+            match code {
+                c if c == SB_LINEUP.0 => self.sideways(hwnd, |left| left.saturating_sub(4)),
+                c if c == SB_LINEDOWN.0 => self.sideways(hwnd, |left| left + 4),
+                c if c == SB_PAGEUP.0 => self.sideways(hwnd, |left| left.saturating_sub(40)),
+                c if c == SB_PAGEDOWN.0 => self.sideways(hwnd, |left| left + 40),
+                c if c == SB_THUMBTRACK.0 || c == SB_THUMBPOSITION.0 => {
+                    self.sideways(hwnd, |_| track as usize);
+                }
+                _ => {}
+            }
+            return;
+        }
+        let Some(len) = self.editor().map(|editor| editor.borrow().len()) else {
+            return;
+        };
+        let command = match code {
+            c if c == SB_LINEUP.0 => Command::Scroll(-1),
+            c if c == SB_LINEDOWN.0 => Command::Scroll(1),
+            c if c == SB_PAGEUP.0 => Command::Scroll(-page),
+            c if c == SB_PAGEDOWN.0 => Command::Scroll(page),
+            c if c == SB_TOP.0 => Command::ScrollTo(0),
+            c if c == SB_BOTTOM.0 => Command::ScrollTo(len),
+            c if c == SB_THUMBTRACK.0 || c == SB_THUMBPOSITION.0 => {
+                let at_end = i64::from(track) + i64::from(info.nPage) >= STEPS as i64;
+                let to = u128::from(track.unsigned_abs()) * u128::from(len) / u128::from(STEPS);
+                Command::ScrollTo(if at_end { len } else { to as u64 })
+            }
+            _ => return,
+        };
+        self.command(hwnd, command);
+    }
+
+    fn frame(&self) -> Option<(Frame, Format)> {
+        let editor = self.editor()?;
+        let editor = editor.borrow();
+        Some((editor.frame(self.view), editor.format()))
+    }
+
+    fn line(&self, hwnd: HWND, text: &str, left: usize) -> Line {
+        let wide = Self::pixels(hwnd).width as f32 * scale(hwnd);
+        self.fonts
+            .line(text, left, (wide / self.fonts.width) as usize + 1)
+    }
+
+    /// The offset at a point in pixels. When dragging, the byte under it
+    /// counts as passed.
+    fn offset_at(&self, hwnd: HWND, x: i32, y: i32, dragging: bool) -> Option<u64> {
+        let (frame, format) = self.frame()?;
+        let scale = scale(hwnd);
+        let (x, y) = (x as f32 * scale - MARGIN, y as f32 * scale - MARGIN);
+        let index = (y / self.fonts.height.get()).max(0.0) as usize;
+        match &frame.rows {
+            Rows::Hex(rows) => {
+                let row = rows.get(index).or(rows.last())?;
+                let columns = hex_columns(frame.len, format);
+                let column = x / self.fonts.width + frame.left as f32;
+                let byte = if column < columns.text as f32 - 1.0 {
+                    let inside = (column - columns.bytes as f32).max(0.0);
+                    format.index(inside as usize)
+                } else {
+                    ((column - columns.text as f32).max(0.0) as usize).min(format.row - 1)
+                };
+                let offset = row.offset + byte as u64;
+                let editor = self.editor()?;
+                let selection = editor.borrow().selection();
+                let forward = dragging && offset >= selection.start && {
+                    let caret = editor.borrow().caret();
+                    caret != selection.start || selection.is_empty()
+                };
+                Some((offset + u64::from(forward)).min(frame.len))
+            }
+            Rows::Text(rows) => {
+                let row = rows.get(index).or(rows.last())?;
+                let cell = self.line(hwnd, &row.text, frame.left).cell(x);
+                Some(row.offset(cell, frame.len))
+            }
+        }
+    }
+
+    fn click(&self, hwnd: HWND, x: i32, y: i32) {
+        Viewport(hwnd).focus();
+        let shift = pressed(VK_SHIFT);
+        if let Some(offset) = self.offset_at(hwnd, x, y, shift) {
+            self.command(hwnd, Command::Place(offset, shift));
+            self.dragging.set(true);
+            // SAFETY: a live window of this thread; released in WM_LBUTTONUP.
+            unsafe { SetCapture(hwnd) };
+        }
+    }
+
+    fn drag(&self, hwnd: HWND, x: i32, y: i32) {
+        let height = Self::pixels(hwnd).height as i32;
+        let outside = if y < 0 {
+            -1
+        } else if y >= height {
+            1
+        } else {
+            0
+        };
+        // SAFETY: a timer of this live window.
+        unsafe {
+            if outside == 0 {
+                let _ = KillTimer(Some(hwnd), DRAG_TIMER);
+            } else {
+                SetTimer(Some(hwnd), DRAG_TIMER, 30, None);
+                self.command(hwnd, Command::Scroll(outside));
+            }
+        }
+        if let Some(offset) = self.offset_at(hwnd, x, y.clamp(0, height - 1), true)
+            && self.editor().map(|editor| editor.borrow().caret()) != Some(offset)
+        {
+            self.command(hwnd, Command::Place(offset, true));
+        }
+    }
+
+    fn drag_on(&self, hwnd: HWND) {
+        let mut at = windows::Win32::Foundation::POINT::default();
+        // SAFETY: an out-parameter; the window is live.
+        unsafe {
+            let _ = GetCursorPos(&mut at);
+            let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut at);
+        }
+        self.drag(hwnd, at.x, at.y);
+    }
+
+    fn drop_drag(&self, hwnd: HWND) {
+        if self.dragging.replace(false) {
+            // SAFETY: a live window that has the mouse.
+            unsafe {
+                let _ = KillTimer(Some(hwnd), DRAG_TIMER);
+                let _ = ReleaseCapture();
+            }
+        }
+    }
+
+    /// The bitmap to draw into, at least as large as the view.
+    fn canvas(&self, hwnd: HWND) -> Result<Canvas> {
+        let need = Self::pixels(hwnd);
+        if let Some(canvas) = &*self.canvas.borrow()
+            && canvas.size.width >= need.width
+            && canvas.size.height >= need.height
+        {
+            return Ok(canvas.clone());
+        }
+        // SAFETY: COM is there for this thread; the structure outlives the
+        // call, and the target keeps the bitmap.
+        let canvas = unsafe {
             let dpi = GetDpiForWindow(hwnd).max(96) as f32;
-            self.d2d.CreateHwndRenderTarget(
+            let factory: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+            let bitmap = factory.CreateBitmap(
+                need.width,
+                need.height,
+                &GUID_WICPixelFormat32bppBGR,
+                WICBitmapCacheOnLoad,
+            )?;
+            let target = self.d2d.CreateWicBitmapRenderTarget(
+                &bitmap,
                 &D2D1_RENDER_TARGET_PROPERTIES {
-                    // The graphics driver would add 70 MB and 70 ms to the start.
-                    // It paints faster; M1 decides once there is scrolling.
-                    r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
                     pixelFormat: D2D1_PIXEL_FORMAT {
                         format: DXGI_FORMAT_B8G8R8A8_UNORM,
                         alphaMode: D2D1_ALPHA_MODE_IGNORE,
@@ -237,89 +830,365 @@ impl State {
                     dpiY: dpi,
                     ..Default::default()
                 },
-                &D2D1_HWND_RENDER_TARGET_PROPERTIES {
-                    hwnd,
-                    pixelSize: Self::size(hwnd),
-                    ..Default::default()
-                },
-            )?
+            )?;
+            Canvas {
+                bitmap,
+                target,
+                size: need,
+            }
         };
-        self.target.replace(Some(target.clone()));
-        Ok(target)
+        self.canvas.replace(Some(canvas.clone()));
+        Ok(canvas)
+    }
+
+    /// What the view is to show now, or `None` when some of it is missing and
+    /// the old picture can stay a little longer.
+    fn picture(&self, hwnd: HWND) -> Option<Picture> {
+        let shown = self.frame();
+        let complete = shown.as_ref().is_none_or(|(frame, _)| frame.complete);
+        self.missing.set(!complete);
+        if !complete && !self.now.get() {
+            return None;
+        }
+        // SAFETY: asks who has the keyboard.
+        let focused = unsafe { GetFocus() } == hwnd;
+        let mut picture = Picture::default();
+        match &shown {
+            None => picture.strips.push(Strip {
+                parts: vec![Part {
+                    text: self.message(),
+                    dim: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            Some((frame, format)) => match &frame.rows {
+                Rows::Hex(rows) => {
+                    for row in rows {
+                        let last = std::ptr::eq(row, &rows[rows.len() - 1]);
+                        self.hex_strip(&mut picture, frame, *format, row, last, focused);
+                    }
+                }
+                Rows::Text(rows) => {
+                    for row in rows {
+                        let mut strip = Strip {
+                            offset: row.start,
+                            parts: vec![Part {
+                                text: row.text.clone(),
+                                left: frame.left,
+                                dim: row.cells.is_empty(),
+                                marked: row.span(&frame.selection),
+                                x: 0.0,
+                            }],
+                            ..Default::default()
+                        };
+                        if row.has(frame.caret, frame.len) {
+                            let line = self.line(hwnd, &row.text, frame.left);
+                            let x = line.x(row.cell(frame.caret));
+                            if !focused {
+                                strip.boxes.push((x, 0.0));
+                            }
+                            picture.caret = Some((x, picture.strips.len()));
+                        }
+                        picture.strips.push(strip);
+                    }
+                }
+            },
+        }
+        Some(picture)
+    }
+
+    fn hex_strip(
+        &self,
+        picture: &mut Picture,
+        frame: &Frame,
+        format: Format,
+        row: &HexRow,
+        last: bool,
+        focused: bool,
+    ) {
+        let columns = hex_columns(frame.len, format);
+        let width = self.fonts.width;
+        let (digits, text, count) = match &row.bytes {
+            Ok(bytes) => (format.digits(bytes), hex::characters(bytes), bytes.len()),
+            Err(Miss::Pending(_)) => (String::from(".."), String::new(), 0),
+            Err(Miss::Failed(why)) => (format!("[cannot be read: {why}]"), String::new(), 0),
+        };
+        let offset = format!("{:0width$X}", row.offset, width = columns.digits);
+        let byte = |offset: u64| (offset.saturating_sub(row.offset)).min(count as u64) as usize;
+        let (from, to) = (byte(frame.selection.start), byte(frame.selection.end));
+        let marked = if from < to {
+            (format.column(from)..format.column(to - 1) + 2, from..to)
+        } else {
+            (0..0, 0..0)
+        };
+        let part = |column: usize, text, dim, marked| Part {
+            x: (column as f32 - frame.left as f32).max(0.0) * width,
+            left: frame.left.saturating_sub(column),
+            text,
+            dim,
+            marked,
+        };
+        let mut strip = Strip {
+            offset: row.offset,
+            parts: vec![
+                part(0, offset, true, 0..0),
+                part(columns.bytes, digits, false, marked.0),
+                part(columns.text, text, false, marked.1),
+            ],
+            boxes: Vec::new(),
+        };
+        // At the very end the caret stands after the last byte.
+        let next = row.offset + format.row as u64;
+        let at_end = last && frame.caret == frame.len && frame.caret == next;
+        if (row.offset..next).contains(&frame.caret) || at_end {
+            let byte = (frame.caret - row.offset) as usize;
+            let x = |column: usize| (column as f32 - frame.left as f32) * width;
+            let digits = x(columns.bytes + format.column(byte));
+            if !focused {
+                strip.boxes.push((digits, 2.0 * width));
+            }
+            strip.boxes.push((x(columns.text + byte), width));
+            picture.caret = Some((digits, picture.strips.len()));
+        }
+        picture.strips.push(strip);
+    }
+
+    /// The rows from the top of one to the end of another, in pixels.
+    fn band(&self, hwnd: HWND, rows: Range<usize>) -> RECT {
+        let (scale, pixels) = (scale(hwnd), Self::pixels(hwnd));
+        let row = (self.fonts.height.get() / scale).round() as i32;
+        let top = (MARGIN / scale).round() as i32;
+        RECT {
+            left: 0,
+            top: top + rows.start as i32 * row,
+            right: pixels.width as i32,
+            bottom: top + rows.end as i32 * row,
+        }
+    }
+
+    /// Takes the new picture. Rows that are on screen already are moved, and
+    /// only what differs has to be painted.
+    fn update(&self, hwnd: HWND) {
+        let Some(new) = self.picture(hwnd) else {
+            // SAFETY: a timer of this live window.
+            unsafe { SetTimer(Some(hwnd), PATIENCE_TIMER, PATIENCE, None) };
+            return;
+        };
+        self.stale.set(false);
+        // The pixel from `renew` has done its work.
+        // SAFETY: an out-parameter, for a live window.
+        unsafe {
+            let mut area = RECT::default();
+            let _ = GetUpdateRect(hwnd, Some(&mut area), false);
+            if area.right <= 1 && area.bottom <= 1 {
+                let _ = ValidateRect(Some(hwnd), None);
+            }
+        }
+        let mut old = self.picture.replace(Picture::default());
+        let find = |rows: &[Strip], first: Option<&Strip>| {
+            let first = first?;
+            rows.iter().position(|strip| strip.offset == first.offset)
+        };
+        let up = find(&old.strips, new.strips.first());
+        let down = find(&new.strips, old.strips.first());
+        let by = match (up, down) {
+            (Some(up), _) => -(up as i32),
+            (_, Some(down)) => down as i32,
+            _ => 0,
+        };
+        if by != 0 {
+            let row = self.band(hwnd, 0..1);
+            let pixels = by * (row.bottom - row.top);
+            let area = RECT {
+                bottom: Self::pixels(hwnd).height as i32,
+                ..row
+            };
+            // What is not painted yet is moved, too, and is still not painted
+            // where it was.
+            // SAFETY: a live window; the region is freed again.
+            unsafe {
+                let pending = CreateRectRgn(0, 0, 0, 0);
+                let some = GetUpdateRgn(hwnd, pending, false) != NULLREGION;
+                let _ = ValidateRect(Some(hwnd), None);
+                let (area, flags) = (Some(&raw const area), SW_INVALIDATE);
+                ScrollWindowEx(hwnd, 0, pixels, area, area, None, None, flags);
+                if some {
+                    let _ = InvalidateRgn(hwnd, Some(pending), false);
+                    OffsetRgn(pending, 0, pixels);
+                    let _ = InvalidateRgn(hwnd, Some(pending), false);
+                }
+                let _ = DeleteObject(pending.into());
+            }
+            if by < 0 {
+                old.strips.drain(..by.unsigned_abs() as usize);
+            } else {
+                let empty = vec![Strip::default(); by as usize];
+                old.strips.splice(0..0, empty);
+            }
+        }
+        for i in 0..old.strips.len().max(new.strips.len()) {
+            if old.strips.get(i) != new.strips.get(i) {
+                let band = self.band(hwnd, i..i + 1);
+                // SAFETY: a live window of this thread.
+                let _ = unsafe { InvalidateRect(Some(hwnd), Some(&band), false) };
+            }
+        }
+        // SAFETY: asks who has the keyboard; the caret is then this window's.
+        if unsafe { GetFocus() } == hwnd {
+            let (scale, place) = (scale(hwnd), new.caret);
+            let (x, y) = place.map_or((-100, -100), |(x, row)| {
+                let x = ((MARGIN + x) / scale).round() as i32;
+                (x, self.band(hwnd, row..row + 1).top)
+            });
+            // SAFETY: as above.
+            let _ = unsafe { SetCaretPos(x, y) };
+        }
+        self.picture.replace(new);
     }
 
     fn paint(&self, hwnd: HWND) {
         let started = Instant::now();
-        let result = self.target(hwnd).and_then(|target| self.draw(&target));
+        self.painted.set(Some(started));
+        if self.stale.get() {
+            self.update(hwnd);
+        }
+        let areas = update_areas(hwnd);
+        let mut paint = PAINTSTRUCT::default();
+        // SAFETY: handles WM_PAINT of this live window; EndPaint follows. The
+        // caret is off the picture meanwhile.
+        let result = unsafe {
+            let dc = BeginPaint(hwnd, &mut paint);
+            let result = self.canvas(hwnd).and_then(|canvas| {
+                self.draw(hwnd, &canvas.target, &areas)?;
+                areas.iter().try_for_each(|area| canvas.copy(dc, area))
+            });
+            let _ = EndPaint(hwnd, &paint);
+            result
+        };
         if let Err(error) = result {
-            self.target.replace(None);
+            self.canvas.replace(None);
             metrics::log(format_args!("paint failed: {error}"));
-            if error.code() == D2DERR_RECREATE_TARGET {
-                // The graphics card was reset; the next paint starts afresh.
-                // SAFETY: a live window of this thread.
-                let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
-            }
             return;
         }
         if metrics::enabled() {
             let ms = started.elapsed().as_secs_f64() * 1000.0;
-            metrics::log(format_args!("paint ms={ms:.2}"));
+            let (from, to) = (paint.rcPaint.top, paint.rcPaint.bottom);
+            metrics::log(format_args!("paint ms={ms:.2} from={from} to={to}"));
+        }
+        if self.missing.get() || self.stale.get() {
+            return;
+        }
+        self.now.set(false);
+        // SAFETY: as above.
+        let _ = unsafe { KillTimer(Some(hwnd), PATIENCE_TIMER) };
+        let waiting = self.editor().is_some_and(|e| e.borrow().waiting());
+        if !waiting && let Some(asked) = self.asked.take() {
+            let ms = asked.elapsed().as_secs_f64() * 1000.0;
+            metrics::log(format_args!("visible ms={ms:.2}"));
         }
         let shown = self.shown.get();
         if self.told.replace(shown) != shown {
-            // SAFETY: posts plain values to the live parent.
-            unsafe {
-                if let Ok(parent) = GetParent(hwnd) {
-                    let _ = PostMessageW(Some(parent), WM_APP_PAINTED, WPARAM(shown), LPARAM(0));
-                }
-            }
+            tell(hwnd, WM_APP_PAINTED, shown);
         }
+        uia::announce(hwnd, self, &self.announced);
     }
 
-    fn draw(&self, target: &ID2D1HwndRenderTarget) -> Result<()> {
-        let palette = self.palette.get();
+    /// Draws the parts of the picture that are in these areas, in pixels.
+    fn draw(&self, hwnd: HWND, target: &ID2D1RenderTarget, areas: &[RECT]) -> Result<()> {
+        let brushes = Brushes::new(target, &self.palette.get())?;
         // SAFETY: drawing calls between BeginDraw and EndDraw on the thread
         // of the target; everything passed outlives its call.
         unsafe {
-            let text = target.CreateSolidColorBrush(&color(palette.text), None)?;
-            let dim = target.CreateSolidColorBrush(&color(palette.dim), None)?;
-            let size = target.GetSize();
-            let write = |line: &str, x: f32, y: f32, brush| {
-                let line: Vec<u16> = line.encode_utf16().collect();
-                let area = D2D_RECT_F {
-                    left: x,
-                    top: y,
-                    right: size.width.max(x),
-                    bottom: y + self.fonts.height,
-                };
-                target.DrawText(
-                    &line,
-                    &self.fonts.format,
-                    &area,
-                    brush,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
-            };
             target.BeginDraw();
-            target.Clear(Some(&color(palette.ground)));
-            match &*self.content.borrow() {
-                Content::Message(message) => write(message, MARGIN, MARGIN, &dim),
-                Content::Bytes { len, first } => {
-                    let digits = hex::offset_digits(*len);
-                    let rows = ((size.height - MARGIN) / self.fonts.height).ceil().max(0.0);
-                    let bytes_at = MARGIN + (digits + 2) as f32 * self.fonts.width;
-                    let text_at = bytes_at + (hex::BYTES_WIDTH + 2) as f32 * self.fonts.width;
-                    for (i, bytes) in first.chunks(ROW).take(rows as usize).enumerate() {
-                        let row = hex::row((i * ROW) as u64, bytes, digits);
-                        let y = MARGIN + i as f32 * self.fonts.height;
-                        write(&row.offset, MARGIN, y, &dim);
-                        write(&row.bytes, bytes_at, y, &text);
-                        write(&row.text, text_at, y, &text);
+            for area in areas {
+                self.draw_area(hwnd, target, &brushes, area);
+            }
+            target.EndDraw(None, None)
+        }
+    }
+
+    fn draw_area(&self, hwnd: HWND, target: &ID2D1RenderTarget, brushes: &Brushes, area: &RECT) {
+        let scale = scale(hwnd);
+        let part = D2D_RECT_F {
+            left: area.left as f32 * scale,
+            top: area.top as f32 * scale,
+            right: area.right as f32 * scale,
+            bottom: area.bottom as f32 * scale,
+        };
+        // SAFETY: between BeginDraw and EndDraw; the values outlive the calls.
+        unsafe {
+            target.PushAxisAlignedClip(&part, D2D1_ANTIALIAS_MODE_ALIASED);
+            target.Clear(Some(&color(self.palette.get().ground)));
+        }
+        for (i, strip) in self.picture.borrow().strips.iter().enumerate() {
+            let band = self.band(hwnd, i..i + 1);
+            if band.bottom <= area.top || band.top >= area.bottom {
+                continue;
+            }
+            let y = band.top as f32 * scale;
+            let height = self.fonts.height.get();
+            let row = D2D_RECT_F {
+                left: 0.0,
+                top: y,
+                right: 1.0e6,
+                bottom: y + height,
+            };
+            // Nothing may reach into rows that are not painted now.
+            // SAFETY: as above.
+            unsafe { target.PushAxisAlignedClip(&row, D2D1_ANTIALIAS_MODE_ALIASED) };
+            for part in &strip.parts {
+                let line = self.line(hwnd, &part.text, part.left);
+                let ink = if part.dim {
+                    &brushes.dim
+                } else {
+                    &brushes.text
+                };
+                let at = (MARGIN + part.x, y);
+                line.draw(target, &self.fonts, brushes, ink, at, part.marked.clone());
+            }
+            for &(x, width) in &strip.boxes {
+                let left = MARGIN + x;
+                // SAFETY: as above.
+                unsafe {
+                    if width == 0.0 {
+                        let line = D2D_RECT_F {
+                            left,
+                            right: left + 2.0,
+                            ..row
+                        };
+                        target.FillRectangle(&line, &brushes.dim);
+                    } else {
+                        let frame = D2D_RECT_F {
+                            left: left + 0.5,
+                            top: y + 0.5,
+                            right: left + width - 0.5,
+                            bottom: y + height - 0.5,
+                        };
+                        target.DrawRectangle(&frame, &brushes.dim, 1.0, None);
                     }
                 }
             }
-            target.EndDraw(None, None)
+            // SAFETY: ends the clip from above.
+            unsafe { target.PopAxisAlignedClip() };
+        }
+        // SAFETY: ends the clip from above.
+        unsafe { target.PopAxisAlignedClip() };
+    }
+
+    /// The system's caret, which screen readers and magnifiers follow.
+    fn make_caret(&self, hwnd: HWND) {
+        let scale = scale(hwnd);
+        let width = match self.view {
+            View::Hex => 2.0 * self.fonts.width / scale,
+            View::Text => 2.0 / scale,
+        };
+        let height = self.fonts.height.get() / scale;
+        // SAFETY: this window just got the keyboard.
+        unsafe {
+            let _ = CreateCaret(hwnd, None, width.round() as i32, height.round() as i32);
+            let _ = SetCaretPos(-100, -100);
+            let _ = ShowCaret(Some(hwnd));
         }
     }
 }
@@ -330,29 +1199,83 @@ unsafe extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    let low = |value: usize| (value & 0xFFFF) as u16;
     if let Some(state) = state(hwnd) {
+        let point = (
+            i32::from(low(lparam.0 as usize) as i16),
+            i32::from(low(lparam.0 as usize >> 16) as i16),
+        );
         match msg {
             WM_PAINT => {
-                // First, so that a request to paint again is not lost.
-                // SAFETY: a live window of this thread.
-                let _ = unsafe { ValidateRect(Some(hwnd), None) };
                 state.paint(hwnd);
                 return LRESULT(0);
             }
             WM_ERASEBKGND => return LRESULT(1),
             WM_SIZE => {
-                let target = state.target.borrow().clone();
-                if let Some(target) = target {
-                    // SAFETY: the target of this live window.
-                    if unsafe { target.Resize(&State::size(hwnd)) }.is_err() {
-                        state.target.replace(None);
-                    }
-                }
-                // SAFETY: a live window of this thread.
-                let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+                state.now.set(true);
+                state.fit(hwnd);
+                Viewport(hwnd).repaint();
+                state.tell_change(hwnd);
                 return LRESULT(0);
             }
-            WM_LBUTTONDOWN => Viewport(hwnd).focus(),
+            WM_TIMER if wparam.0 == PATIENCE_TIMER => {
+                // SAFETY: a timer of this live window.
+                let _ = unsafe { KillTimer(Some(hwnd), PATIENCE_TIMER) };
+                state.now.set(true);
+                state.renew(hwnd);
+                return LRESULT(0);
+            }
+            WM_TIMER if wparam.0 == DRAG_TIMER => {
+                state.drag_on(hwnd);
+                return LRESULT(0);
+            }
+            WM_SETFOCUS => {
+                state.make_caret(hwnd);
+                state.renew(hwnd);
+                tell(hwnd, WM_APP_FOCUSED, state.view as usize);
+                return LRESULT(0);
+            }
+            WM_KILLFOCUS => {
+                state.drop_drag(hwnd);
+                // SAFETY: the caret made in WM_SETFOCUS.
+                let _ = unsafe { DestroyCaret() };
+                state.renew(hwnd);
+                return LRESULT(0);
+            }
+            WM_KEYDOWN if state.key(hwnd, VIRTUAL_KEY(low(wparam.0))) => return LRESULT(0),
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                state.click(hwnd, point.0, point.1);
+                return LRESULT(0);
+            }
+            WM_MOUSEMOVE if state.dragging.get() => {
+                state.drag(hwnd, point.0, point.1);
+                return LRESULT(0);
+            }
+            WM_LBUTTONUP | WM_CAPTURECHANGED => {
+                state.drop_drag(hwnd);
+                return LRESULT(0);
+            }
+            WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+                let delta = i32::from(low(wparam.0 >> 16) as i16);
+                if msg == WM_MOUSEHWHEEL {
+                    state.wheel(hwnd, delta, true);
+                } else if pressed(VK_SHIFT) {
+                    state.wheel(hwnd, -delta, true);
+                } else {
+                    state.wheel(hwnd, delta, false);
+                }
+                return LRESULT(0);
+            }
+            WM_VSCROLL | WM_HSCROLL => {
+                state.scroll(hwnd, i32::from(low(wparam.0)), msg == WM_VSCROLL);
+                return LRESULT(0);
+            }
+            WM_GETOBJECT => {
+                if let Some(result) = uia::provide(hwnd, wparam, lparam) {
+                    return result;
+                }
+            }
+            WM_DESTROY => uia::forget(hwnd),
             // Files dropped here are for the main window.
             WM_DROPFILES => {
                 // SAFETY: hands the message on; the parent frees the files.
@@ -376,4 +1299,13 @@ unsafe extern "system" fn window_proc(
     }
     // SAFETY: the usual handling of everything else.
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+/// Where the columns of a hex row are on screen, for [`uia`].
+pub fn hex_place(len: u64, format: Format, byte: usize) -> usize {
+    hex_columns(len, format).bytes + format.column(byte)
+}
+
+pub const fn margin() -> f32 {
+    MARGIN
 }

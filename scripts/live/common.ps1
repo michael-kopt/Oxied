@@ -1,7 +1,8 @@
 # Shared helpers for the live checks. Dot-source after guard.ps1.
 # What the controls show is read as a screen reader does, through IAccessible:
 # the UI Automation client of PowerShell 7 sees nothing inside these controls.
-Add-Type -AssemblyName System.Drawing
+# The two views have a provider of their own, which it does see.
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms, UIAutomationClient, UIAutomationTypes
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -17,6 +18,11 @@ public static class W {
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string name, IntPtr title);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool RedrawWindow(IntPtr h, IntPtr area, IntPtr region, uint flags);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int x, int y, int data, UIntPtr extra);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "FindWindowExW")] public static extern IntPtr FindNamed(IntPtr parent, IntPtr after, string name, string title);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
     [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
     [DllImport("kernel32.dll")] static extern IntPtr GlobalAlloc(uint flags, UIntPtr size);
@@ -81,7 +87,8 @@ function Launch([string[]]$paths) {
     $script:main = $script:p.MainWindowHandle
     $script:tabStrip = [W]::FindWindowEx($main, 0, 'SysTabControl32', 0)
     $script:statusBar = [W]::FindWindowEx($main, 0, 'msctls_statusbar32', 0)
-    $script:editor = [W]::FindWindowEx($main, 0, 'OxiedViewport', 0)
+    $script:hexView = [W]::FindNamed($main, 0, 'OxiedViewport', 'Hex view')
+    $script:editor = $script:textView = [W]::FindNamed($main, 0, 'OxiedViewport', 'Text view')
 }
 # Closes it as a user would; the exit code, or 'killed'.
 function Quit {
@@ -106,6 +113,57 @@ function Chord([int[]]$mods, [int]$key) {
     [W]::keybd_event($key, 0, 2, [UIntPtr]::Zero)
     foreach ($m in $mods) { [W]::keybd_event($m, 0, 2, [UIntPtr]::Zero) }
     Start-Sleep -Milliseconds 100
+}
+
+# What a view offers to screen readers. `Pattern $hexView` and so on.
+function Pattern($view) { [Windows.Automation.AutomationElement]::FromHandle($view).GetCurrentPattern([Windows.Automation.TextPattern]::Pattern) }
+function ViewText($view) { (Pattern $view).DocumentRange.GetText(-1) }
+# The unit at the caret: Character, Word or Line. A byte counts as a character.
+function AtCaret($view, [string]$unit = 'Character') {
+    $range = (Pattern $view).GetSelection()[0]
+    $range.ExpandToEnclosingUnit([Windows.Automation.Text.TextUnit]::$unit)
+    $range.GetText(-1)
+}
+function Selected($view) { (Pattern $view).GetSelection()[0].GetText(-1) }
+# The bytes that the hex view shows, as text, from an offset on.
+function BytesAt([long]$offset, [int]$count) {
+    $bytes = @{}
+    foreach ($line in (ViewText $hexView) -split "`n") {
+        if ($line -notmatch '^([0-9A-F]{8,}): (.*)$') { continue }
+        $at = [Convert]::ToInt64($Matches[1], 16)
+        # A comma as a character looks like the separator, so take the digits.
+        foreach ($m in [regex]::Matches($Matches[2], '([0-9A-F]{2})(?: .)?(?:, |$)')) { $bytes[$at++] = [char][Convert]::ToInt32($m.Groups[1].Value, 16) }
+    }
+    -join (0..($count - 1) | ForEach-Object { $bytes[$offset + $_] })
+}
+# Types into "Go to" and presses Enter.
+function GoTo([string]$place) {
+    Chord 0x11 0x47
+    if (-not (WaitFor { [W]::GetForegroundWindow() -ne $script:main })) { throw 'no dialog' }
+    [Windows.Forms.SendKeys]::SendWait(($place -replace '[+^%~(){}\[\]]', '{$0}') + '{ENTER}')
+}
+# A click in a view, in pixels from its corner; or a turn of the wheel there.
+function Mouse($view, [int]$x, [int]$y, [int]$wheel = 0) {
+    if (-not (WaitFor { [W]::Front($script:main) } 2000)) { throw 'not in front: input not sent' }
+    [void][W]::SetThreadDpiAwarenessContext(-4)
+    $r = [W+RECT]::new(); [void][W]::GetWindowRect($view, [ref]$r)
+    [void][W]::SetCursorPos($r.L + $x, $r.T + $y); Start-Sleep -Milliseconds 50
+    if ($wheel) { [W]::mouse_event(0x800, 0, 0, $wheel, [UIntPtr]::Zero) }
+    else { [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }
+    Start-Sleep -Milliseconds 100
+}
+
+# Pixels that change when everything is painted anew: there should be none, as
+# scrolling only moves what is there. The caret must be out of sight.
+function Leftovers([string]$name) {
+    Start-Sleep -Milliseconds 200
+    $a = Picture "$name-moved"; [void][W]::RedrawWindow($script:main, 0, 0, 0x185); Start-Sleep -Milliseconds 300; $b = Picture "$name-anew"
+    $size = [Drawing.Rectangle]::new(0, 0, $a.Width, $a.Height); $bytes = foreach ($image in $a, $b) {
+        $data = $image.LockBits($size, 'ReadOnly', 'Format32bppRgb'); $all = [byte[]]::new($data.Stride * $data.Height)
+        [Runtime.InteropServices.Marshal]::Copy($data.Scan0, $all, 0, $all.Length); $image.UnlockBits($data); $image.Dispose(); , $all
+    }
+    $count = 0; for ($i = 0; $i -lt $bytes[0].Length; $i += 4) { if ($bytes[0][$i] -ne $bytes[1][$i] -or $bytes[0][$i + 1] -ne $bytes[1][$i + 1]) { $count++ } }
+    $count
 }
 
 # A picture of the window, in $TestOut.

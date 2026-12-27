@@ -2,7 +2,7 @@
 
 A native text and hex editor for files of any size, written in Rust. Windows 11 (x64) first, macOS later.
 
-**Early development.** It opens files in tabs and shows their first bytes. It cannot scroll, edit or save yet. [Oxied-Implementation-Plan.md](Oxied-Implementation-Plan.md) has the goals and the order of work.
+**Early development.** It shows files of any size as text, as hex or both side by side, and goes to any offset or line at once. It cannot edit, search or save yet. [Oxied-Implementation-Plan.md](Oxied-Implementation-Plan.md) has the goals and the order of work.
 
 ## Build
 
@@ -18,10 +18,11 @@ You need Rust and the Visual Studio Build Tools (MSVC, Windows SDK).
 The live suites in `scripts\live` start the program and drive it as a user would. They take the keyboard and the screen, so a virtual machine is the better place for them. Everything they write stays in `local\`, which Git ignores:
 
 ```powershell
-.\scripts\live\make-fixtures.ps1             # once: a sparse file of 2 TiB
+.\scripts\live\make-fixtures.ps1             # once: a sparse file of 2 TiB, and a line of 200 MiB
 pwsh -STA -File scripts\live\run-all.ps1     # all on this computer, or -Names open
 .\scripts\live\run-vm.ps1                    # all in a VMware machine, see vm.ps1
 pwsh -STA -File scripts\live\measure.ps1     # start time and memory
+pwsh -File scripts\live\measure-views.ps1    # scrolling and jumping
 ```
 
 `OXIED_TIMINGS` names a file that gets one line per measured event. Nothing is sent anywhere.

@@ -5,3 +5,18 @@ Ctrl+W              Close the tab
 Ctrl+Tab            Next tab
 Ctrl+Shift+Tab      Previous tab
 Alt+F4              Exit
+
+Ctrl+G              Go to an offset or a line
+F6                  Other side of the split view
+F7                  Text
+F8                  Hex
+F9                  Both, side by side
+Alt+Z               Wrap lines
+
+Arrows              Move the caret
+Page Up, Page Down  Move by a page
+Home, End           Start and end of the row
+Ctrl+Home, Ctrl+End Start and end of the file
+Shift with these    Select
+Ctrl+Up, Ctrl+Down  Scroll, but leave the caret
+Wheel               Scroll; with Shift sideways

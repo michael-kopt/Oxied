@@ -1,14 +1,51 @@
 //! What a row of the hex view shows.
 
-/// Bytes in a row.
-pub const ROW: usize = 16;
+/// How many bytes a row has, and how many stand together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Format {
+    pub row: usize,
+    pub group: usize,
+}
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HexRow {
-    pub offset: String,
-    /// Two digits per byte, with a wider gap in the middle.
-    pub bytes: String,
-    pub text: String,
+impl Default for Format {
+    fn default() -> Self {
+        Self { row: 16, group: 1 }
+    }
+}
+
+impl Format {
+    pub const ROWS: [usize; 4] = [8, 16, 24, 32];
+    pub const GROUPS: [usize; 4] = [1, 2, 4, 8];
+
+    /// Where the digits of the byte with this index start, in characters.
+    /// Groups have a space between them, and every eighth byte a second one.
+    pub fn column(self, index: usize) -> usize {
+        index * 2 + index / self.group.max(1) + index / 8
+    }
+
+    /// Characters that the digits of a full row take.
+    pub fn width(self) -> usize {
+        self.column(self.row - 1) + 2
+    }
+
+    /// The byte whose digits, or the gap after them, are at this column.
+    pub fn index(self, column: usize) -> usize {
+        (1..self.row)
+            .take_while(|&i| self.column(i) <= column)
+            .last()
+            .unwrap_or(0)
+    }
+
+    pub fn digits(self, bytes: &[u8]) -> String {
+        let mut out = String::with_capacity(self.width());
+        for (i, byte) in bytes.iter().enumerate() {
+            while out.len() < self.column(i) {
+                out.push(' ');
+            }
+            out.push_str(&format!("{byte:02X}"));
+        }
+        out
+    }
 }
 
 /// Digits that every offset in a file of this length fits in; at least 8.
@@ -18,31 +55,14 @@ pub fn offset_digits(len: u64) -> usize {
     digits.max(8)
 }
 
-/// Characters that the bytes of a full row take.
-pub const BYTES_WIDTH: usize = ROW * 3;
+/// The byte as a character, where ASCII has one that can be seen.
+pub fn character(byte: u8) -> Option<char> {
+    matches!(byte, 0x20..=0x7E).then_some(byte as char)
+}
 
-/// The row for at most [`ROW`] bytes that start at `offset`.
-pub fn row(offset: u64, bytes: &[u8], digits: usize) -> HexRow {
-    let bytes = &bytes[..bytes.len().min(ROW)];
-    let mut hex = String::with_capacity(BYTES_WIDTH);
-    for (i, byte) in bytes.iter().enumerate() {
-        if i > 0 {
-            hex.push_str(if i == ROW / 2 { "  " } else { " " });
-        }
-        hex.push_str(&format!("{byte:02X}"));
-    }
-    let text = bytes
-        .iter()
-        .map(|&byte| match byte {
-            0x20..=0x7E => byte as char,
-            _ => '.',
-        })
-        .collect();
-    HexRow {
-        offset: format!("{offset:0digits$X}"),
-        bytes: hex,
-        text,
-    }
+pub fn characters(bytes: &[u8]) -> String {
+    let shown = bytes.iter().map(|&byte| character(byte).unwrap_or('.'));
+    shown.collect()
 }
 
 #[cfg(test)]
@@ -52,20 +72,40 @@ mod tests {
     #[test]
     fn a_full_row_has_a_gap_in_the_middle() {
         let bytes: Vec<u8> = (0x30..0x40).collect();
-        let row = row(0x10, &bytes, 8);
-        assert_eq!(row.offset, "00000010");
-        assert_eq!(
-            row.bytes,
-            "30 31 32 33 34 35 36 37  38 39 3A 3B 3C 3D 3E 3F"
-        );
-        assert_eq!(row.bytes.len(), BYTES_WIDTH);
-        assert_eq!(row.text, "0123456789:;<=>?");
+        let format = Format::default();
+        let digits = format.digits(&bytes);
+        assert_eq!(digits, "30 31 32 33 34 35 36 37  38 39 3A 3B 3C 3D 3E 3F");
+        assert_eq!(digits.len(), format.width());
+        assert_eq!(characters(&bytes), "0123456789:;<=>?");
     }
 
     #[test]
     fn a_short_row_shows_what_is_there() {
-        let row = row(0, &[0x00, 0x41, 0xFF], 8);
-        assert_eq!((row.bytes.as_str(), row.text.as_str()), ("00 41 FF", ".A."));
+        assert_eq!(Format::default().digits(&[0x00, 0x41, 0xFF]), "00 41 FF");
+        assert_eq!(characters(&[0x00, 0x41, 0xFF]), ".A.");
+    }
+
+    #[test]
+    fn bytes_can_stand_in_groups() {
+        let bytes: Vec<u8> = (0..16).collect();
+        let row = |group| Format { row: 16, group }.digits(&bytes);
+        assert_eq!(row(2), "0001 0203 0405 0607  0809 0A0B 0C0D 0E0F");
+        assert_eq!(row(4), "00010203 04050607  08090A0B 0C0D0E0F");
+        assert_eq!(row(8), "0001020304050607  08090A0B0C0D0E0F");
+    }
+
+    #[test]
+    fn every_column_of_a_byte_leads_back_to_it() {
+        for row in Format::ROWS {
+            for group in Format::GROUPS {
+                let format = Format { row, group };
+                for i in 0..row {
+                    assert_eq!(format.index(format.column(i)), i);
+                    assert_eq!(format.index(format.column(i) + 1), i);
+                }
+                assert_eq!(format.index(1000), row - 1);
+            }
+        }
     }
 
     #[test]

@@ -12,6 +12,8 @@ version = "0.1.0"
 dependencies = [
  "oxied-core",
  "windows",
+ "windows-core",
+ "windows-numerics",
 ]
 
 [[package]]

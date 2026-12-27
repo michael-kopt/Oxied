@@ -1,9 +1,14 @@
 OXIED 0.1.0
 
-The first build, for trying the foundation. Not for daily use.
+An early build, for looking at files. Not for daily use.
 
 - Opens files from the command line, Explorer, the file dialog and by dropping
-- One tab per file, with its first bytes in hexadecimal and its exact length
+- Shows files of any size as text, hex or both, one tab per file
+- Goes to any offset or line; tells offset, line, selection and exact length
+- UTF-8, UTF-16 and Windows-1252, recognized or chosen from the menu
+- Rows of 8 to 32 bytes in groups of 1 to 8; lines can wrap
+- Screen readers can read both views
 - Light and Dark follow Windows; contrast themes are respected
 
-Not there yet: scrolling, the text view, editing, saving, search and settings.
+Not there yet: editing, copying, saving, search, other encodings and settings.
+In text, a line of more than 4,096 characters continues on the next row.

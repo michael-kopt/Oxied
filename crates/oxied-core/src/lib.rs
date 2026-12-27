@@ -6,8 +6,14 @@
 
 #![forbid(unsafe_code)]
 
+pub mod editor;
+pub mod encoding;
 pub mod hex;
+pub mod jump;
+pub mod lines;
 pub mod metrics;
+pub mod pages;
+pub mod rows;
 pub mod source;
 pub mod tabs;
 pub mod text;

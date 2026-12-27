@@ -13,8 +13,9 @@ pub struct Colors {
     pub bar_text: u32,
     /// Frames and separators.
     pub line: u32,
-    /// The mark of the active tab.
+    /// The mark of the active tab, and the ground of a selection.
     pub accent: u32,
+    pub selected: u32,
 }
 
 pub const LIGHT: Colors = Colors {
@@ -25,6 +26,7 @@ pub const LIGHT: Colors = Colors {
     bar_text: 0x000000,
     line: 0xB0B0B0,
     accent: 0x00AAAA,
+    selected: 0x000000,
 };
 
 pub const DARK: Colors = Colors {
@@ -35,6 +37,7 @@ pub const DARK: Colors = Colors {
     bar_text: 0xD8DCDE,
     line: 0x505258,
     accent: 0x008383,
+    selected: 0x000000,
 };
 
 #[cfg(test)]
@@ -65,6 +68,7 @@ mod tests {
                 (colors.text, colors.ground),
                 (colors.dim, colors.ground),
                 (colors.bar_text, colors.bar),
+                (colors.selected, colors.accent),
             ] {
                 assert!(contrast(text, ground) >= 4.5, "{text:06X} on {ground:06X}");
             }
