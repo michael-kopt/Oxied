@@ -1,6 +1,9 @@
 OXIED - KEYS
 
+Ctrl+N              New tab
 Ctrl+O              Open files
+Ctrl+S              Save; again to stop it
+Ctrl+Shift+S        Save under another name
 Ctrl+R              Read the file again
 Ctrl+W              Close the tab
 Ctrl+Tab            Next tab

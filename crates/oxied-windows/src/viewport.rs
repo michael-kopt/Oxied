@@ -234,6 +234,32 @@ pub fn register_class(instance: HINSTANCE) -> Result<()> {
     Ok(())
 }
 
+/// Breaks a message into rows, between words where that is possible.
+fn wrap(text: &str, columns: usize) -> Vec<String> {
+    let columns = columns.max(8);
+    let (mut rows, mut row, mut used) = (Vec::new(), String::new(), 0);
+    for word in text.split(' ') {
+        let mut word: Vec<char> = word.chars().collect();
+        if used > 0 && used + 1 + word.len() > columns {
+            rows.push(std::mem::take(&mut row));
+            used = 0;
+        }
+        if used > 0 {
+            row.push(' ');
+            used += 1;
+        }
+        while word.len() > columns {
+            let rest = word.split_off(columns);
+            rows.push(word.iter().collect());
+            word = rest;
+        }
+        used += word.len();
+        row.extend(&word);
+    }
+    rows.push(row);
+    rows
+}
+
 /// The columns of the hex view, in characters.
 #[derive(Debug, Clone, Copy)]
 struct HexColumns {
@@ -969,14 +995,21 @@ impl State {
         let focused = unsafe { GetFocus() } == hwnd;
         let mut picture = Picture::default();
         match &shown {
-            None => picture.strips.push(Strip {
-                parts: vec![Part {
-                    text: self.message(),
-                    dim: true,
-                    ..Default::default()
-                }],
-                ..Default::default()
-            }),
+            None => {
+                let wide = Self::pixels(hwnd).width as f32 * scale(hwnd);
+                let columns = ((wide - 2.0 * MARGIN) / self.fonts.width) as usize;
+                for (i, text) in wrap(&self.message(), columns).into_iter().enumerate() {
+                    picture.strips.push(Strip {
+                        offset: i as u64,
+                        parts: vec![Part {
+                            text,
+                            dim: true,
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    });
+                }
+            }
             Some((frame, format)) => match &frame.rows {
                 Rows::Hex(rows) => {
                     for row in rows {
@@ -1499,4 +1532,17 @@ pub fn hex_place(len: u64, format: Format, byte: usize) -> usize {
 
 pub const fn margin() -> f32 {
     MARGIN
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wrap;
+
+    #[test]
+    fn messages_break_between_words() {
+        assert_eq!(wrap("", 10), [""]);
+        assert_eq!(wrap("one two three", 13), ["one two three"]);
+        assert_eq!(wrap("one two three", 12), ["one two", "three"]);
+        assert_eq!(wrap("a 0123456789 b", 8), ["a", "01234567", "89 b"]);
+    }
 }

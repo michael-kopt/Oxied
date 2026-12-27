@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 
 if (-not $Exe -or -not (Test-Path $Exe)) { throw "Not found: $Exe (run scripts\package.ps1 first)" }
 
-$process = Start-Process -FilePath $Exe -PassThru
+$process = Start-Process -FilePath $Exe -ArgumentList '--no-session' -PassThru
 try {
     $deadline = (Get-Date).AddSeconds(10)
     while ($process.MainWindowHandle -eq 0) {

@@ -12,6 +12,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// Offsets in the store from here on are in what was added.
 pub const ADDED: u64 = 1 << 62;
 
+/// Every original has this much of the store for itself. There is a second one
+/// once the file was saved: the first may still be needed for undo.
+pub const ORIGINAL: u64 = 1 << 46;
+
 /// A range of the store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Piece {
@@ -48,6 +52,12 @@ impl Pieces {
     /// All of an original with this length.
     pub fn whole(len: u64) -> Self {
         Self::one(Piece { start: 0, len })
+    }
+
+    /// These, one after the other.
+    pub fn of(pieces: &[Piece]) -> Self {
+        let one = |tree, piece: &Piece| Self::merge(tree, Self::one(*piece));
+        pieces.iter().fold(Self::default(), one)
     }
 
     fn one(piece: Piece) -> Self {
@@ -131,12 +141,12 @@ impl Pieces {
     }
 
     /// Replaces a range, which has to be inside.
-    pub fn replace(&self, range: Range<u64>, piece: Option<Piece>) -> Self {
+    pub fn replace(&self, range: Range<u64>, pieces: &[Piece]) -> Self {
         let (mut left, rest) = self.split(range.start);
         let (_, mut right) = rest.split(range.end - range.start);
         // Pieces that follow each other in the store become one, or typing
         // would leave a piece for each key.
-        let mut parts: Vec<Piece> = Vec::with_capacity(3);
+        let mut parts: Vec<Piece> = Vec::with_capacity(pieces.len() + 2);
         let last = left.piece_at(left.len().wrapping_sub(1));
         if let Some((piece, _)) = last {
             left = left.split(left.len() - piece.len).0;
@@ -145,8 +155,9 @@ impl Pieces {
         if let Some((piece, _)) = first {
             right = right.split(piece.len).1;
         }
-        let all = [last.map(|(p, _)| p), piece, first.map(|(p, _)| p)];
-        for piece in all.into_iter().flatten().filter(|piece| piece.len > 0) {
+        let (last, first) = (last.map(|(p, _)| p), first.map(|(p, _)| p));
+        let all = last.iter().chain(pieces).chain(&first).copied();
+        for piece in all.filter(|piece| piece.len > 0) {
             match parts.last_mut() {
                 Some(last) if last.start + last.len == piece.start => last.len += piece.len,
                 _ => parts.push(piece),
@@ -222,13 +233,13 @@ mod tests {
         let mut pieces = Pieces::whole(100);
         for i in 0..50 {
             let start = ADDED + i;
-            pieces = pieces.replace(10 + i..10 + i, Some(Piece { start, len: 1 }));
+            pieces = pieces.replace(10 + i..10 + i, &[Piece { start, len: 1 }]);
         }
         let parts = pieces.parts(0..150);
         assert_eq!(parts.len(), 3);
         assert_eq!((parts[1].start, parts[1].len), (ADDED, 50));
         // And taking it out again leaves one.
-        let back = pieces.replace(10..60, None);
+        let back = pieces.replace(10..60, &[]);
         assert_eq!(back.parts(0..100), [Piece { start: 0, len: 100 }]);
         assert_eq!(pieces.len(), 150);
     }
@@ -238,7 +249,7 @@ mod tests {
         let mut pieces = Pieces::whole(1 << 40);
         for i in 0..20_000 {
             let start = ADDED + i * 2;
-            pieces = pieces.replace(i * 9..i * 9 + 1, Some(Piece { start, len: 1 }));
+            pieces = pieces.replace(i * 9..i * 9 + 1, &[Piece { start, len: 1 }]);
         }
         assert_eq!(pieces.parts(0..pieces.len()).len(), 40_000);
         assert!(depth(&pieces) < 60, "{}", depth(&pieces));

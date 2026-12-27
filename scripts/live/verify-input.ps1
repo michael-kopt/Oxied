@@ -19,7 +19,7 @@ function Language([int]$id) {
     if ([W]::Language($textView) -ne $id) { throw ('the language is {0:X}, not {1:X}' -f [W]::Language($textView), $id) }
 }
 try {
-    Launch $text
+    Launch '--no-session', $text
     [void](WaitOpened 'text.txt'); Layout '00000409'
     Chord 0x11 0x24; Chord @() 0x23; Keys ' (1) é 漢'
     Check 'typed text is there' (WaitFor { (Line) -eq 'one (1) é 漢' }) "'$(Line)'"
@@ -61,7 +61,7 @@ try {
     [void]$p.CloseMainWindow(); Answer 'y'
     Check 'it closes when changes may go' ($p.WaitForExit(5000) -and $p.ExitCode -eq 0) 'still open'
 
-    Launch $old, $empty
+    Launch '--no-session', $old, $empty
     [void](WaitOpened 'empty.txt'); Keys 'new'
     $all = Everything; Check 'an empty file takes text' ($all -ceq 'new') "'$all'"
     Chord 0x11 0x09; [void](WaitOpened 'old.txt'); Chord 0x11 0x24; Keys '漢'

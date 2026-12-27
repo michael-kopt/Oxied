@@ -19,7 +19,7 @@ if (-not $ready) { throw "the machine is not ready: $($r -split "`n" | Select-Ob
 if ((Guest 20 fileExistsInGuest $pwsh) -notmatch 'file exists') { throw "no PowerShell 7 in the machine at $pwsh" }
 if ($r -match 'fn-\d{4}-\d{6}\.exe') { throw 'a run of Ferrum Navigator is using the machine' }
 if ((Guest 20 directoryExistsInGuest $there) -notmatch 'directory exists') { $r = Guest 20 createDirectoryInGuest $there; if ($VmExit) { throw "making $there : $r" } }
-Copy-Item "$PSScriptRoot\*.ps1" "$local\scripts" -Exclude vm.ps1, run-vm.ps1, run-all.ps1
+Copy-Item "$PSScriptRoot\*.ps1" "$local\scripts" -Exclude vm.ps1, run-*.ps1
 Compress-Archive "$local\scripts" "$local\scripts.zip"
 $go = @"
 `$there='$there'; `$out="`$there\out\$id"; [void][IO.Directory]::CreateDirectory(`$out)

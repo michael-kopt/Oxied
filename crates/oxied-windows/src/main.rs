@@ -13,8 +13,12 @@ mod draw;
 #[cfg(windows)]
 mod file_dialog;
 #[cfg(windows)]
+mod files;
+#[cfg(windows)]
 mod goto;
 mod ime;
+#[cfg(windows)]
+mod instance;
 #[cfg(windows)]
 mod menu_bar;
 #[cfg(windows)]

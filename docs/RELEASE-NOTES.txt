@@ -1,6 +1,6 @@
 OXIED 0.1.0
 
-An early build, for looking at files and trying out edits. Not for daily use.
+An early build. Not for daily use: keep copies of files that matter.
 
 - Opens files from the command line, Explorer, the file dialog and by dropping
 - Shows files of any size as text, hex or both, one tab per file
@@ -10,8 +10,11 @@ An early build, for looking at files and trying out edits. Not for daily use.
 - Screen readers can read both views
 - Edits bytes and text in files of any size, with one undo history
 - Input methods, dead keys, cut, copy and paste
+- Saves through a checked new file, or writes changed bytes in place
+- Opens the same tabs again, with changes that were not saved, also after a
+  crash; undo starts anew then
 - Notices when another program changes an open file
 - Light and Dark follow Windows; contrast themes are respected
 
-Not there yet: saving, search, other encodings and settings.
+Not there yet: search, and other encodings.
 In text, a line of more than 4,096 characters continues on the next row.

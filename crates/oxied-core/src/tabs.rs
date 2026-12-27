@@ -4,6 +4,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::recovery::fresh;
+use crate::session::Entry;
 use crate::source::Source;
 
 /// Names a tab for as long as it is open; never used again after that.
@@ -37,6 +39,10 @@ pub enum State {
 #[derive(Debug)]
 pub struct Tab {
     pub id: TabId,
+    /// Names its journal, also after a restart.
+    pub key: u64,
+    /// The number of a tab that has no file yet, else 0.
+    pub untitled: u32,
     pub path: PathBuf,
     pub state: State,
 }
@@ -44,8 +50,19 @@ pub struct Tab {
 impl Tab {
     /// The file name, or the whole path where there is none.
     pub fn title(&self) -> String {
+        if self.untitled > 0 {
+            return format!("new {}", self.untitled);
+        }
         let name = self.path.file_name().unwrap_or(self.path.as_os_str());
         name.to_string_lossy().into_owned()
+    }
+
+    /// The whole path, or the name of a tab without a file.
+    pub fn label(&self) -> String {
+        match self.untitled {
+            0 => self.path.display().to_string(),
+            _ => self.title(),
+        }
     }
 }
 
@@ -73,7 +90,7 @@ impl Tabs {
     /// file has yet to be read. A file that failed is tried again.
     pub fn open(&mut self, path: &Path) -> Option<TabId> {
         let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-        if let Some(index) = self.tabs.iter().position(|tab| same(&tab.path, &path)) {
+        if let Some(index) = self.position(&path) {
             self.active = index;
             let tab = &mut self.tabs[index];
             if !matches!(tab.state, State::Failed(_)) {
@@ -82,15 +99,73 @@ impl Tabs {
             tab.state = State::Loading;
             return Some(tab.id);
         }
+        Some(self.add(fresh(), 0, path))
+    }
+
+    fn position(&self, path: &Path) -> Option<usize> {
+        let mut tabs = self.tabs.iter();
+        tabs.position(|tab| tab.untitled == 0 && same(&tab.path, path))
+    }
+
+    /// The tab of this file, which has an absolute path.
+    pub fn find(&self, path: &Path) -> Option<TabId> {
+        self.position(path).map(|index| self.tabs[index].id)
+    }
+
+    pub fn get(&self, id: TabId) -> Option<&Tab> {
+        self.tabs.iter().find(|tab| tab.id == id)
+    }
+
+    fn add(&mut self, key: u64, untitled: u32, path: PathBuf) -> TabId {
         let id = TabId(self.next);
         self.next += 1;
         self.tabs.push(Tab {
             id,
+            key,
+            untitled,
             path,
             state: State::Loading,
         });
         self.active = self.tabs.len() - 1;
-        Some(id)
+        id
+    }
+
+    /// Adds a tab without a file, with the first number that is free.
+    pub fn add_untitled(&mut self) -> TabId {
+        let taken = |n: &u32| self.tabs.iter().any(|tab| tab.untitled == *n);
+        let number = (1..).find(|n| !taken(n)).unwrap_or(1);
+        self.add(fresh(), number, PathBuf::new())
+    }
+
+    /// Adds a tab as it was before a restart.
+    pub fn restore(&mut self, entry: &Entry) -> TabId {
+        self.add(entry.key, entry.untitled, entry.path.clone())
+    }
+
+    /// The content of the tab is in this file now.
+    pub fn rename(&mut self, id: TabId, path: PathBuf) {
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+            (tab.untitled, tab.path) = (0, path);
+        }
+    }
+
+    /// The tab begins anew, without what was kept for it.
+    pub fn renew(&mut self, id: TabId) {
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+            tab.key = fresh();
+        }
+    }
+
+    /// Closes a tab, whether it is active or not.
+    pub fn close(&mut self, id: TabId) -> Option<Tab> {
+        let index = self.tabs.iter().position(|tab| tab.id == id)?;
+        let active = self.active;
+        self.active = index;
+        let closed = self.close_active();
+        if index != active {
+            self.active = active - usize::from(index < active);
+        }
+        closed
     }
 
     /// Takes the result of reading. `false` when the tab was closed since.
@@ -172,6 +247,22 @@ mod tests {
         let mut tabs = Tabs::default();
         tabs.open(Path::new(r"C:\Data\A.txt"));
         assert!(tabs.open(Path::new(r"c:\data\a.TXT")).is_none());
+    }
+
+    #[test]
+    fn a_tab_without_a_file_gets_a_number_and_then_a_name() {
+        let mut tabs = Tabs::default();
+        let first = tabs.add_untitled();
+        tabs.add_untitled();
+        assert_eq!(names(&tabs), ["new 1", "new 2"]);
+        let path = std::path::absolute("a.txt").unwrap();
+        tabs.rename(first, path.clone());
+        assert_eq!(tabs.find(&path), Some(first));
+        tabs.add_untitled();
+        assert_eq!(names(&tabs), ["a.txt", "new 2", "new 1"]);
+        // Closing one that is not active leaves the other.
+        tabs.close(first);
+        assert_eq!((names(&tabs).len(), tabs.active_index()), (2, Some(1)));
     }
 
     #[test]

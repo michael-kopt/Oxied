@@ -79,7 +79,7 @@ Use the workflow of Ferrum Navigator, with the same folders: `crates`, `docs`, `
 
 **Suites to write:** `open` and `jump` (M1), `edit` and `input` (M2), `session`, `save`, `patch`, `crash` and `external` (M3), `encoding` (M4), `text`, `column` and `search` (M5), `hex` and `compare` (M6), `look`, `access`, `dpi`, `clean` and `scenario` (M7).
 
-**Power loss.** Ending the process does not test flushing, because Windows still writes what the program handed over. Add a runner on the development PC that switches the virtual machine off hard during a journal write, a save and a patch, starts it again and checks recovery. Do this on a snapshot, so a damaged machine can be set back.
+**Power loss.** Ending the process does not test flushing, because Windows still writes what the program handed over. Add a runner on the development PC that switches the virtual machine off hard during a journal write, a save and a patch, starts it again and checks recovery. Do this on a snapshot, so a damaged machine can be set back. *(Done in M3: `run-power.ps1`. The snapshot `clean` is there for that and was not needed.)*
 
 ### How an edit reaches both views
 
@@ -199,12 +199,18 @@ The program itself waits 7 ms between two pictures; what the display shows was n
 
 ### M3 — Make unsaved work durable
 
-- [ ] Restore tab order, active tab, source identity, view mode, cursor, selection, scroll position, encoding and modified content. Support untitled tabs, unsaved edits to existing files and reopened tabs after normal exit. Name untitled tabs `new 1`, `new 2` and so on.
-- [ ] Restore content and the unsaved state, but not undo history. After a restart, undo starts empty and "revert to saved" remains available while the original is unchanged. State this in the documentation. Restoring undo can follow 1.0.
-- [ ] Record all untitled content and only the changes for file-backed documents. Journal numbered transactions with checksums and commit markers. Persist referenced edit data before its commit marker. Periodically checkpoint and compact without removing the last valid recovery point.
-- [ ] Flush pending recovery data before normal exit. If persistence fails, keep the document open and offer Save As. On crash recovery, replay only complete durable records and disclose an incomplete tail. Make the flush interval measurable and configurable.
-- [ ] Use private per-user storage: settings in `%APPDATA%\Oxied\ox.ini`, or beside `ox.exe` for portable use, and recovery data in `%LOCALAPPDATA%\Oxied`. Provide a recovery location, size report, explicit discard and a no-session option for sensitive files. Never silently purge dirty tabs to reclaim space.
-- [ ] Record the file evidence defined in section 2. M2 has the ID, length and time; add the hashes of sampled blocks. If the source has changed, been replaced or disappeared, preserve the journal separately. Offer to locate the matching original or export a patch. An edit journal alone cannot reconstruct missing original bytes.
+- [x] Restore tab order, active tab, source identity, view mode, cursor, selection, scroll position, encoding and modified content. Support untitled tabs, unsaved edits to existing files and reopened tabs after normal exit. Name untitled tabs `new 1`, `new 2` and so on.
+  *(Done: `session.rs`, `recovery.rs`, `keep.rs`. A second start hands its files to the first window.)*
+- [x] Restore content and the unsaved state, but not undo history. After a restart, undo starts empty and "revert to saved" remains available while the original is unchanged. State this in the documentation. Restoring undo can follow 1.0.
+  *(Done. Ctrl+R gives the saved file. The README says that undo starts anew.)*
+- [x] Record all untitled content and only the changes for file-backed documents. Journal numbered transactions with checksums and commit markers. Persist referenced edit data before its commit marker. Periodically checkpoint and compact without removing the last valid recovery point.
+  *(Done. A file up to 64 MiB is kept as a copy beside its journal; of a larger one only the changes are kept. Every record has an XXH64 checksum that depends on its place. A new journal gets its name only when it is complete, and the old one goes after that.)*
+- [x] Flush pending recovery data before normal exit. If persistence fails, keep the document open and offer Save As. On crash recovery, replay only complete durable records and disclose an incomplete tail. Make the flush interval measurable and configurable.
+  *(Done. `keep_after_ms` in `ox.ini`, 1000 at first; `OXIED_TIMINGS` logs every write to the journal.)*
+- [x] Use private per-user storage: settings in `%APPDATA%\Oxied\ox.ini`, or beside `ox.exe` for portable use, and recovery data in `%LOCALAPPDATA%\Oxied`. Provide a recovery location, size report, explicit discard and a no-session option for sensitive files. Never silently purge dirty tabs to reclaim space.
+  *(Done. File > Kept Data shows place and size, closing a tab discards its changes after a question, and `--no-session` or File > Keep Tabs and Changes switch it off. Journals that cannot be read are put aside, never deleted. The data is not encrypted.)*
+- [x] Record the file evidence defined in section 2. M2 has the ID, length and time; add the hashes of sampled blocks. If the source has changed, been replaced or disappeared, preserve the journal separately. Offer to locate the matching original or export a patch. An edit journal alone cannot reconstruct missing original bytes.
+  *(Done: File > Locate Original and Export Changes. The export is a text for people; nothing reads it back yet.)*
 
 | Save action | Implementation | Safety condition |
 |---|---|---|
@@ -217,6 +223,17 @@ Direct patching can leave a partly updated file after interruption. At restart, 
 After a save, rebase piece references and recovery records on the new source. Preserve bytes needed by undo before releasing old storage. If newer edits arrived during saving, keep the newer revision marked dirty.
 
 **Exit check.** Terminate the process during journal append, checkpoint, replacement and every patch stage. Repeat the journal, save and patch cases with the virtual machine switched off hard. Simulate disk full, access denied and external modification. Recover complete committed work, report unresolved conflicts and verify that normal exit restores an untitled tab exactly.
+
+**Measured, 27 December 2026** (`measure-save.ps1`, same PC as before): a file of 2 KB is saved in 10 ms, one of 1 GB in 1.1 s (median of 5, worst 3.1 s), both with reading it back. Writing changes to the journal takes 4 ms (median) while somebody types. Taking turns, M2 and M3 both need 80 ms to the first window. Typing, scrolling and memory are as before.
+
+**State of the exit check.** Ten live suites pass in the virtual machine, 270 checks.
+
+- **Ended process.** The suite `crash` ends the program at 14 points of journal, checkpoint, save and patch. All complete work was there afterwards. A half-written patch was finished or taken back, as the user chose.
+- **Loss of power.** `run-power.ps1` brings nine programs to such points, lets a tenth one type, and switches the machine off hard. In four of four runs everything was there. Of the typing the last 0.1 to 0.6 s were missing, and 0.9 s after an ended process.
+- **Refusals.** The suite `save` has read-only, locked and forbidden files, hard links, a file changed by another program and a disk that is too small. The suites `session` and `external` change, replace, move and delete files while Oxied is not running, and damage its journal and its copy of a file.
+- **Normal exit.** The suite `session` compares an untitled tab before and after it.
+
+Open: a disk that fills up while it is written to (only too little space before a save, and a journal that cannot be written, were tried), network drives and other file systems than NTFS, and a disk that lies about having written something. A virtual machine cannot show the last one.
 
 ### M4 — Preserve encodings and line endings
 

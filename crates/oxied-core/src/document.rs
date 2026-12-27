@@ -7,8 +7,9 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::added::Added;
-use crate::pages::{Bytes, Miss, PAGE, Pager};
-use crate::pieces::{ADDED, Piece, Pieces};
+use crate::pages::{Bytes, Miss, Originals, PAGE, Pager};
+use crate::pieces::{ADDED, ORIGINAL, Piece, Pieces};
+use crate::recovery::Log;
 use crate::source::Source;
 
 /// Bytes that take the place of a range.
@@ -79,9 +80,76 @@ pub enum Kind {
 /// The caret, and where the selection started.
 pub type Marks = (u64, u64);
 
+/// A range of the content that was replaced by pieces of the store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Splice {
+    /// Counts all that ever happened to the document.
+    pub number: u64,
+    pub at: u64,
+    pub removed: u64,
+    pub parts: Vec<Piece>,
+    /// Where the store has the bytes before and after it, if there are any.
+    pub around: [Option<u64>; 2],
+}
+
+/// Where parts of the store are now: old start, length and new start.
+pub type Moved = Vec<(u64, u64, u64)>;
+
+/// The pieces with everything in `moved` replaced; that is in order and does
+/// not overlap.
+fn relocate(pieces: &[Piece], moved: &Moved) -> Vec<Piece> {
+    let mut out = Vec::with_capacity(pieces.len());
+    for piece in pieces {
+        let (mut at, end) = (piece.start, piece.start + piece.len);
+        let first = moved.partition_point(|(start, len, _)| start + len <= at);
+        for &(start, len, to) in &moved[first..] {
+            if start >= end {
+                break;
+            }
+            if at < start {
+                let len = start - at;
+                out.push(Piece { start: at, len });
+                at = start;
+            }
+            let until = end.min(start + len);
+            out.push(Piece {
+                start: to + (at - start),
+                len: until - at,
+            });
+            at = until;
+        }
+        if at < end {
+            out.push(Piece {
+                start: at,
+                len: end - at,
+            });
+        }
+    }
+    out
+}
+
+/// What all of these changes, made one after the other to content of this
+/// length, have between them: its start, and how much follows it.
+fn hull(mut len: u64, changes: &[Change]) -> (u64, u64) {
+    let (mut low, mut tail) = (u64::MAX, u64::MAX);
+    for change in changes {
+        len = len - change.removed + change.inserted;
+        low = low.min(change.at);
+        tail = tail.min(len - change.at - change.inserted);
+    }
+    (low, tail)
+}
+
+fn length(pieces: &[Piece]) -> u64 {
+    pieces.iter().map(|piece| piece.len).sum()
+}
+
+/// Notes only what it takes to go back and forth, not whole revisions: after
+/// a save those would be all in the old file.
 struct Step {
-    before: Pieces,
-    after: Pieces,
+    at: u64,
+    removed: Vec<Piece>,
+    inserted: Vec<Piece>,
     changes: Vec<Change>,
     kind: Kind,
     marks: (Marks, Marks),
@@ -99,6 +167,20 @@ pub struct Document {
     saved: Option<usize>,
     /// The last step can still grow.
     open: bool,
+    /// The content before the last step, while that can grow.
+    before: Pieces,
+    /// How many splices there were.
+    number: u64,
+    saving: Option<Saving>,
+    log: Option<Arc<Log>>,
+}
+
+/// While a revision is written to the disk.
+struct Saving {
+    /// The same as [`Document::saved`], when it succeeds.
+    step: Option<usize>,
+    /// What happened since.
+    since: Vec<Splice>,
 }
 
 impl fmt::Debug for Document {
@@ -120,7 +202,37 @@ impl Document {
             at: 0,
             saved: Some(0),
             open: false,
+            before: Pieces::default(),
+            number: 0,
+            saving: None,
+            log: None,
         }
+    }
+
+    /// Content that was edited before, and not saved.
+    pub fn restored(pager: Pager, pieces: Pieces) -> Self {
+        Self {
+            pieces,
+            saved: None,
+            ..Self::new(pager)
+        }
+    }
+
+    /// From now on tells this log about every change.
+    pub fn set_log(&mut self, log: Arc<Log>) {
+        self.log = Some(log);
+    }
+
+    /// Has the log start again with what there is now.
+    pub fn log_anew(&self) {
+        if let Some(log) = &self.log {
+            log.restart(self.number, self.snapshot(), self.dirty());
+        }
+    }
+
+    /// Counts all that ever happened to the document.
+    pub fn number(&self) -> u64 {
+        self.number
     }
 
     pub fn pager(&self) -> &Pager {
@@ -131,7 +243,7 @@ impl Document {
     pub fn snapshot(&self) -> Snapshot {
         Snapshot {
             pieces: self.pieces.clone(),
-            original: self.pager.source(),
+            originals: self.pager.originals(),
             added: self.added.clone(),
         }
     }
@@ -145,6 +257,112 @@ impl Document {
     pub fn set_saved(&mut self) {
         self.saved = Some(self.at);
         self.open = false;
+    }
+
+    /// This revision is written to the disk now. Returns the parts of older
+    /// files that undo needs, in order.
+    pub fn start_saving(&mut self) -> Vec<Range<u64>> {
+        self.open = false;
+        self.saving = Some(Saving {
+            step: Some(self.at),
+            since: Vec::new(),
+        });
+        let all = self.steps.iter();
+        let all = all.flat_map(|step| step.removed.iter().chain(&step.inserted));
+        let old = all.filter(|piece| piece.start < ADDED);
+        let mut old: Vec<_> = old.map(|p| p.start..p.start + p.len).collect();
+        old.sort_by_key(|range| range.start);
+        let mut out: Vec<Range<u64>> = Vec::new();
+        for range in old {
+            match out.last_mut() {
+                Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+                _ => out.push(range),
+            }
+        }
+        out
+    }
+
+    pub fn saving(&self) -> bool {
+        self.saving.is_some()
+    }
+
+    pub fn saving_failed(&mut self) {
+        self.saving = None;
+    }
+
+    /// The revision that was being saved is this file now. `moved` says where
+    /// undo finds what only the old file had. With `patched` the file is the
+    /// old one, and everything else in it is where it was.
+    pub fn saved_as(&mut self, source: Arc<dyn Source>, mut moved: Moved, patched: bool) {
+        let Some(saving) = self.saving.take() else {
+            return;
+        };
+        let (old, len) = (self.pager.base(), source.len());
+        let Some(start) = self.pager.add_source(source) else {
+            // After thousands of saves: goes on without undo.
+            self.steps.clear();
+            (self.at, self.saved, self.open) = (0, None, false);
+            return;
+        };
+        if patched {
+            let mut all = Moved::new();
+            let mut at = old;
+            for part in moved {
+                all.push((at, part.0 - at, start + (at - old)));
+                at = part.0 + part.1;
+                all.push(part);
+            }
+            all.push((at, old + ORIGINAL - at, start + (at - old)));
+            all.retain(|(_, len, _)| *len > 0);
+            moved = all;
+        }
+        for step in &mut self.steps {
+            step.removed = relocate(&step.removed, &moved);
+            step.inserted = relocate(&step.inserted, &moved);
+        }
+        self.pieces = Pieces::of(&[Piece { start, len }]);
+        for splice in &saving.since {
+            let parts = relocate(&splice.parts, &moved);
+            let range = splice.at..splice.at + splice.removed;
+            self.pieces = self.pieces.replace(range, &parts);
+        }
+        self.saved = saving.step;
+        self.open = false;
+        let steps = self.steps.iter();
+        let steps = steps.flat_map(|step| step.removed.iter().chain(&step.inserted));
+        let now = self.pieces.parts(0..self.pieces.len());
+        let used: std::collections::HashSet<u64> = steps
+            .chain(&now)
+            .filter(|piece| piece.start < ADDED)
+            .map(|piece| piece.start / ORIGINAL)
+            .collect();
+        self.pager.keep_sources(|number| used.contains(&number));
+        self.log_anew();
+    }
+
+    /// Puts pieces in the place of a range, and tells who wants to know.
+    fn splice(&mut self, at: u64, removed: u64, parts: &[Piece]) {
+        self.pieces = self.pieces.replace(at..at + removed, parts);
+        self.number += 1;
+        if self.saving.is_some() || self.log.is_some() {
+            let place = |at: u64| {
+                let (piece, start) = self.pieces.piece_at(at)?;
+                Some(piece.start + (at - start))
+            };
+            let splice = Splice {
+                number: self.number,
+                at,
+                removed,
+                parts: parts.to_vec(),
+                around: [at.checked_sub(1).and_then(place), place(at + length(parts))],
+            };
+            if let Some(saving) = &mut self.saving {
+                saving.since.push(splice.clone());
+            }
+            if let Some(log) = &self.log {
+                log.push(splice, self.snapshot(), self.dirty());
+            }
+        }
     }
 
     /// The next edit is a step of its own.
@@ -180,6 +398,7 @@ impl Document {
         if end > self.len() {
             return Err(io::Error::other("the edit is past the end"));
         }
+        // Nothing changes before all of it is in the store.
         let mut pieces = self.pieces.clone();
         let mut changes = Vec::with_capacity(edits.len());
         // From the end, so that the offsets of those before stay right.
@@ -199,7 +418,7 @@ impl Document {
                 removed: edit.range.end - edit.range.start,
                 inserted: len,
             });
-            pieces = pieces.replace(edit.range, piece);
+            pieces = pieces.replace(edit.range, piece.as_slice());
         }
         if changes.is_empty() {
             return Ok(changes);
@@ -208,7 +427,14 @@ impl Document {
         if self.saved.is_some_and(|saved| saved > self.at) {
             self.saved = None;
         }
-        let before = std::mem::replace(&mut self.pieces, pieces.clone());
+        if let Some(saving) = &mut self.saving
+            && saving.step.is_some_and(|step| step > self.at)
+        {
+            saving.step = None;
+        }
+        let (at, tail) = hull(self.len(), &changes);
+        let removed = self.pieces.parts(at..self.len() - tail);
+        let inserted = pieces.parts(at..pieces.len() - tail);
         if self.open
             && kind != Kind::Alone
             && let (Some(last), [change]) = (self.steps.last_mut(), &changes[..])
@@ -217,19 +443,25 @@ impl Document {
             && let Some(both) = old.join(*change)
         {
             *old = both;
-            last.after = pieces;
+            last.at = both.at;
+            last.removed = self.before.parts(both.at..both.at + both.removed);
+            last.inserted = pieces.parts(both.at..both.at + both.inserted);
             last.marks.1 = marks.1;
+            self.splice(at, length(&removed), &inserted);
             return Ok(changes);
         }
         self.steps.push(Step {
-            before,
-            after: pieces,
+            at,
+            removed: removed.clone(),
+            inserted: inserted.clone(),
             changes: changes.clone(),
             kind,
             marks,
         });
         self.at += 1;
         self.open = true;
+        self.before = self.pieces.clone();
+        self.splice(at, length(&removed), &inserted);
         Ok(changes)
     }
 
@@ -237,19 +469,23 @@ impl Document {
     /// and the selection were.
     pub fn undo(&mut self) -> Option<(Vec<Change>, Marks)> {
         let step = self.steps.get(self.at.checked_sub(1)?)?;
+        let changes = step.changes.iter().rev().map(|change| change.back());
+        let done = (changes.collect(), step.marks.0);
+        let (at, removed, parts) = (step.at, length(&step.inserted), step.removed.clone());
         self.at -= 1;
         self.open = false;
-        self.pieces = step.before.clone();
-        let changes = step.changes.iter().rev().map(|change| change.back());
-        Some((changes.collect(), step.marks.0))
+        self.splice(at, removed, &parts);
+        Some(done)
     }
 
     pub fn redo(&mut self) -> Option<(Vec<Change>, Marks)> {
         let step = self.steps.get(self.at)?;
+        let done = (step.changes.clone(), step.marks.1);
+        let (at, removed, parts) = (step.at, length(&step.removed), step.inserted.clone());
         self.at += 1;
         self.open = false;
-        self.pieces = step.after.clone();
-        Some((step.changes.clone(), step.marks.1))
+        self.splice(at, removed, &parts);
+        Some(done)
     }
 
     /// The page of the store that has an offset of the content.
@@ -316,8 +552,37 @@ impl Bytes for Document {
 #[derive(Clone)]
 pub struct Snapshot {
     pieces: Pieces,
-    original: Arc<dyn Source>,
+    originals: Originals,
     added: Arc<Added>,
+}
+
+impl Snapshot {
+    /// All pieces, in order.
+    pub fn pieces(&self) -> Vec<Piece> {
+        self.pieces.parts(0..self.pieces.len())
+    }
+
+    pub fn added(&self) -> &Arc<Added> {
+        &self.added
+    }
+
+    /// The file as it is now, and where the store has it.
+    pub fn base(&self) -> (u64, Option<&Arc<dyn Source>>) {
+        let number = self.originals.len() - 1;
+        let source = self.originals[number].1.as_ref();
+        (number as u64 * ORIGINAL, source)
+    }
+
+    /// Reads from the store. Fewer bytes come only at an end.
+    pub fn read_store(&self, start: u64, buf: &mut [u8]) -> io::Result<usize> {
+        if start >= ADDED {
+            return self.added.read_at(start - ADDED, buf);
+        }
+        match self.originals.get((start / ORIGINAL) as usize) {
+            Some((_, Some(source))) => source.read_at(start % ORIGINAL, buf),
+            _ => Err(io::Error::other("the old file is closed")),
+        }
+    }
 }
 
 impl fmt::Debug for Snapshot {
@@ -329,6 +594,10 @@ impl fmt::Debug for Snapshot {
 }
 
 impl Source for Snapshot {
+    fn sample(&self) -> io::Result<u64> {
+        crate::digest::sample(self)
+    }
+
     fn len(&self) -> u64 {
         self.pieces.len()
     }
@@ -338,11 +607,7 @@ impl Source for Snapshot {
         let mut done = 0;
         for part in self.pieces.parts(offset..end) {
             let to = &mut buf[done..done + part.len as usize];
-            let read = if part.start >= ADDED {
-                self.added.read_at(part.start - ADDED, to)?
-            } else {
-                self.original.read_at(part.start, to)?
-            };
+            let read = self.read_store(part.start, to)?;
             done += read;
             if read < part.len as usize {
                 break;

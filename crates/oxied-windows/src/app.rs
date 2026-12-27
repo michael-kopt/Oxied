@@ -1,10 +1,8 @@
 //! The main window: menu, tabs, editor area and status bar.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
-use std::fs::File;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -12,19 +10,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Instant;
 
-use oxied_core::editor::{Editor, Input, Question, Show, View};
+use oxied_core::editor::{Editor, Input, Look, Question, Show, View};
 use oxied_core::encoding::{self, Encoding};
 use oxied_core::hex::Format;
 use oxied_core::pages::{Cache, DEFAULT_LIMIT, Host, PAGE};
-use oxied_core::source::{FileId, FileSource, OnDisk, Source};
+use oxied_core::recovery::{Recorder, Recovered, Store, Trouble};
+use oxied_core::settings::Settings;
+use oxied_core::source::{FileSource, OnDisk, Source};
 use oxied_core::tabs::{Opened, State, Tab, TabId, Tabs};
 use oxied_core::{APP_NAME, VERSION, hex, metrics, text};
-use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     CreateFontIndirectW, CreateSolidBrush, DeleteObject, FillRect, GetMonitorInfoW, HBRUSH, HDC,
     HFONT, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
 };
-use windows::Win32::Storage::FileSystem::{FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
@@ -40,7 +39,7 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     IsWindowEnabled, VK_A, VK_BACK, VK_C, VK_DELETE, VK_F6, VK_F7, VK_F8, VK_F9, VK_G, VK_INSERT,
-    VK_O, VK_R, VK_TAB, VK_V, VK_W, VK_X, VK_Y, VK_Z,
+    VK_N, VK_O, VK_R, VK_S, VK_TAB, VK_V, VK_W, VK_X, VK_Y, VK_Z,
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -55,17 +54,20 @@ use windows::Win32::UI::WindowsAndMessaging::{
     RegisterClassExW, SPI_GETNONCLIENTMETRICS, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER,
     SendMessageW, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
     TranslateAcceleratorW, TranslateMessage, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE,
-    WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_INITMENUPOPUP,
-    WM_NCDESTROY, WM_NOTIFY, WM_QUERYENDSESSION, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE,
-    WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER, WNDCLASSEXW, WS_CLIPCHILDREN,
+    WM_COMMAND, WM_COPYDATA, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND,
+    WM_INITMENUPOPUP, WM_NCDESTROY, WM_NOTIFY, WM_QUERYENDSESSION, WM_SETFOCUS, WM_SETTINGCHANGE,
+    WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER, WNDCLASSEXW, WS_CLIPCHILDREN,
     WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use crate::chrome::{self, StatusBar, TabStrip};
+use crate::files::{self, FILES};
 use crate::palette::{self, Palette};
 use crate::viewport::{self, Content, Viewport, WM_APP_CHANGED, WM_APP_FOCUSED, WM_APP_PAINTED};
-use crate::{clipboard, file_dialog, goto, menu_bar, timing};
+use crate::{clipboard, file_dialog, goto, instance, menu_bar, timing};
+
+mod keep;
 
 const CLASS: PCWSTR = w!("OxiedMain");
 /// lParam is a boxed [`Loaded`].
@@ -77,6 +79,10 @@ const WM_APP_WAKE: u32 = WM_APP + 5;
 const WM_APP_CHECKED: u32 = WM_APP + 6;
 /// lParam is a boxed [`Copied`].
 const WM_APP_COPIED: u32 = WM_APP + 7;
+/// wParam is a command that had to wait.
+const WM_APP_LATER: u32 = WM_APP + 9;
+/// lParam is a boxed [`keep::Finished`].
+const WM_APP_SAVED: u32 = WM_APP + 8;
 /// Looks whether the file was changed by another program.
 const CHECK_TIMER: usize = 1;
 /// How often, in ms.
@@ -94,6 +100,7 @@ const ICON: u16 = 1;
 /// Or as much of it as the screen has.
 const START_SIZE: (i32, i32) = (1200, 760);
 
+const NEW: u16 = 100;
 const OPEN: u16 = 101;
 const CLOSE: u16 = 102;
 const EXIT: u16 = 103;
@@ -121,6 +128,14 @@ const SELECT_ALL: u16 = 156;
 const OVERWRITE: u16 = 157;
 const RELOAD: u16 = 160;
 const AUTO_RELOAD: u16 = 161;
+const SAVE: u16 = 162;
+const SAVE_AS: u16 = 163;
+const PATCH: u16 = 164;
+const SAVE_SELECTION: u16 = 165;
+const EXPORT_CHANGES: u16 = 166;
+const LOCATE: u16 = 167;
+const SESSION: u16 = 168;
+const RECOVERY: u16 = 169;
 
 /// Whether a file is still what was opened.
 struct Checked {
@@ -142,7 +157,29 @@ struct Copied {
 
 struct Loaded {
     id: TabId,
-    result: std::result::Result<Opened, String>,
+    result: std::result::Result<Arrived, String>,
+}
+
+/// What a tab shows from now on.
+enum Arrived {
+    File(Opened),
+    /// The same, and it turned out that the changes were saved to this path.
+    Saved(Opened, PathBuf),
+    /// The original, and what was changed before a restart.
+    Restored(Arc<dyn Source>, Arc<Recovered>),
+    Conflict(Arc<Recovered>, Trouble),
+    /// The journal cannot be read. The file is as it is on the disk.
+    Damaged(Opened),
+}
+
+/// What the program found out before it had a window.
+struct Setup {
+    settings: Settings,
+    /// Without it nothing is kept.
+    store: Option<Store>,
+    paths: Vec<PathBuf>,
+    /// What the user should know.
+    note: Option<String>,
 }
 
 struct App {
@@ -175,7 +212,25 @@ struct App {
     checking: Cell<bool>,
     /// A thread reads what is to be copied.
     copying: Cell<bool>,
-    auto_reload: Cell<bool>,
+    settings: RefCell<Settings>,
+    recorder: Option<Arc<Recorder>>,
+    /// The folder of the recorder.
+    store: Option<PathBuf>,
+    /// The session as it was given to the recorder.
+    noted: RefCell<String>,
+    before: RefCell<keep::Before>,
+    /// How tabs looked whose files are not there.
+    looks: RefCell<HashMap<TabId, Look>>,
+    /// Tabs of the last time that are being read.
+    restoring: RefCell<HashSet<TabId>>,
+    /// Changes whose files are not what they were.
+    conflicts: RefCell<HashMap<TabId, Arc<Recovered>>>,
+    /// Documents whose files were patched and put back.
+    touched: RefCell<HashSet<u64>>,
+    /// Files that are written now.
+    work: RefCell<HashMap<TabId, keep::Work>>,
+    /// Commands for when everything typed is in the content.
+    later: RefCell<Vec<u16>>,
     /// Files that are read again, and the revision that the user gave up.
     reloading: RefCell<HashMap<TabId, u64>>,
 }
@@ -205,21 +260,77 @@ pub fn run() -> Result<u8> {
 fn run_window() -> Result<u8> {
     // SAFETY: a null module name returns the running executable's handle.
     let instance: HINSTANCE = unsafe { GetModuleHandleW(None)? }.into();
+    let Some(setup) = set_up() else {
+        // The window that is there has the files now.
+        return Ok(0);
+    };
     register_class(instance)?;
     viewport::register_class(instance)?;
     let hwnd = create_window(instance)?;
-    let app = Box::into_raw(Box::new(App::create(hwnd, instance)?));
+    let (paths, note) = (setup.paths.clone(), setup.note.clone());
+    let app = Box::into_raw(Box::new(App::create(hwnd, instance, setup)?));
     // SAFETY: the pointer stays valid until after the message loop;
     // WM_NCDESTROY clears it before the box is freed below.
     let outcome = unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, app as isize);
-        (*app).start();
+        (*app).start(&paths, note.as_deref());
         message_loop(hwnd)
     };
     // SAFETY: the window is destroyed and its userdata cleared, so no other
     // reference remains.
     drop(unsafe { Box::from_raw(app) });
     outcome
+}
+
+/// Reads the settings and takes the session. `None` when another window has
+/// it, and took over the files.
+fn set_up() -> Option<Setup> {
+    let mut paths: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    let alone = paths
+        .iter()
+        .position(|path| path.as_os_str() == "--no-session");
+    if let Some(at) = alone {
+        paths.remove(at);
+    }
+    let settings = files::settings_file().map(|path| Settings::load(&path));
+    let settings = settings.unwrap_or_default();
+    let mut note = None;
+    let mut store = None;
+    if settings.session && alone.is_none() {
+        // Another one may be starting, or on its way out.
+        let started = Instant::now();
+        let opened = files::session_folder().map(|folder| {
+            loop {
+                let opened = Store::open(&folder);
+                if opened.is_ok() {
+                    return Some(opened);
+                }
+                if instance::hand_over(CLASS, &paths) {
+                    return None;
+                }
+                if started.elapsed().as_secs() >= 3 {
+                    return Some(opened);
+                }
+                thread::sleep(std::time::Duration::from_millis(50));
+            }
+        });
+        match opened {
+            Some(None) => return None,
+            Some(Some(Ok(open))) => store = Some(open),
+            Some(Some(Err(error))) => {
+                note = Some(format!(
+                    "This window keeps no changes for the next start: {error}"
+                ));
+            }
+            None => {}
+        }
+    }
+    Some(Setup {
+        settings,
+        store,
+        paths,
+        note,
+    })
 }
 
 /// Says why the program cannot run.
@@ -297,11 +408,22 @@ fn menu() -> Result<HMENU> {
     unsafe {
         let item = |menu, id: u16, name| AppendMenuW(menu, MF_STRING, usize::from(id), name);
         let file = CreatePopupMenu()?;
+        item(file, NEW, w!("&New\tCtrl+N"))?;
         item(file, OPEN, w!("&Open…\tCtrl+O"))?;
         item(file, RELOAD, w!("&Reload\tCtrl+R"))?;
         item(file, AUTO_RELOAD, w!("Reload Changed Files by &Themselves"))?;
-        item(file, CLOSE, w!("&Close Tab\tCtrl+W"))?;
         AppendMenuW(file, MF_SEPARATOR, 0, None)?;
+        item(file, SAVE, w!("&Save\tCtrl+S"))?;
+        item(file, SAVE_AS, w!("Save &As…\tCtrl+Shift+S"))?;
+        item(file, SAVE_SELECTION, w!("Save Se&lection As…"))?;
+        item(file, PATCH, w!("&Write Changes in Place…"))?;
+        item(file, EXPORT_CHANGES, w!("&Export Changes…"))?;
+        item(file, LOCATE, w!("Locate Or&iginal…"))?;
+        AppendMenuW(file, MF_SEPARATOR, 0, None)?;
+        item(file, SESSION, w!("&Keep Tabs and Changes"))?;
+        item(file, RECOVERY, w!("Kept &Data…"))?;
+        AppendMenuW(file, MF_SEPARATOR, 0, None)?;
+        item(file, CLOSE, w!("&Close Tab\tCtrl+W"))?;
         item(file, EXIT, w!("E&xit\tAlt+F4"))?;
         let edit = CreatePopupMenu()?;
         item(edit, UNDO, w!("&Undo\tCtrl+Z"))?;
@@ -367,7 +489,10 @@ fn shortcuts() -> Result<HACCEL> {
     // SAFETY: the table is copied.
     unsafe {
         CreateAcceleratorTableW(&[
+            key(FCONTROL, VK_N.0, NEW),
             key(FCONTROL, VK_O.0, OPEN),
+            key(FCONTROL, VK_S.0, SAVE),
+            key(FCONTROL | FSHIFT, VK_S.0, SAVE_AS),
             key(FCONTROL, VK_W.0, CLOSE),
             key(FCONTROL, VK_TAB.0, NEXT),
             key(FCONTROL | FSHIFT, VK_TAB.0, PREVIOUS),
@@ -416,28 +541,11 @@ fn message_loop(hwnd: HWND) -> Result<u8> {
     outcome
 }
 
-/// The volume and the number of a file on it, where there are such.
-fn identify(file: &File) -> Option<FileId> {
-    let mut info = FILE_ID_INFO::default();
-    // SAFETY: the handle is open during the call; `info` has the stated size.
-    unsafe {
-        GetFileInformationByHandleEx(
-            HANDLE(file.as_raw_handle()),
-            FileIdInfo,
-            (&raw mut info).cast(),
-            size_of::<FILE_ID_INFO>() as u32,
-        )
-        .ok()?;
-    }
-    let number = u128::from_le_bytes(info.FileId.Identifier);
-    Some((info.VolumeSerialNumber, number))
-}
-
 /// Opens a file and reads its start. Runs on a thread of its own, because a
 /// sleeping disk or a silent server can take long.
 fn load(path: &Path) -> std::io::Result<Opened> {
     let started = Instant::now();
-    let source = FileSource::open_with(path, identify)?;
+    let source = FileSource::open_with(path, FILES.identify)?;
     let mut first = vec![0; FIRST.min(usize::try_from(source.len()).unwrap_or(FIRST))];
     let read = source.read_at(0, &mut first)?;
     first.truncate(read);
@@ -452,7 +560,8 @@ fn load(path: &Path) -> std::io::Result<Opened> {
 }
 
 fn load_and_tell(main: usize, id: TabId, path: &Path) {
-    let result = load(path).map_err(|error| error.to_string());
+    let result = load(path).map(Arrived::File);
+    let result = result.map_err(|error| error.to_string());
     post(main, WM_APP_LOADED, Loaded { id, result });
 }
 
@@ -470,7 +579,7 @@ fn post<T>(main: usize, message: u32, value: T) {
 }
 
 /// For the threads of the core: how they reach this window.
-fn host(hwnd: HWND, woken: &Arc<AtomicBool>) -> Host {
+fn host(hwnd: HWND, woken: &Arc<AtomicBool>, store: Option<PathBuf>, limit: u64) -> Host {
     let (main, woken) = (hwnd.0 as usize, woken.clone());
     Host {
         wake: Arc::new(move || {
@@ -487,10 +596,9 @@ fn host(hwnd: HWND, woken: &Arc<AtomicBool>) -> Host {
         background: || unsafe {
             let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
         },
-        private: std::env::var_os("LOCALAPPDATA").map(|local| {
-            let folder = PathBuf::from(local).join(APP_NAME);
-            folder.join("edits")
-        }),
+        private: files::private_folder(),
+        recovery: store,
+        copy_limit: limit,
     }
 }
 
@@ -555,9 +663,22 @@ fn describe(path: String, editor: &Editor, found: Option<OnDisk>) -> [String; 7]
 }
 
 impl App {
-    fn create(hwnd: HWND, instance: HINSTANCE) -> Result<Self> {
+    fn create(hwnd: HWND, instance: HINSTANCE, setup: Setup) -> Result<Self> {
         let palette = Palette::current();
         chrome::set_palette(palette);
+        let woken = Arc::default();
+        let settings = setup.settings;
+        let store = setup
+            .store
+            .as_ref()
+            .map(|store| store.folder().to_path_buf());
+        let recorder = setup.store.and_then(|store| {
+            let wake = host(hwnd, &woken, None, 0).wake;
+            keep::start_recorder(store, settings.keep_after, wake).ok()
+        });
+        if recorder.is_some() {
+            instance::mark(hwnd);
+        }
         let app = Self {
             hwnd,
             strip: TabStrip::create(hwnd, instance)?,
@@ -565,7 +686,7 @@ impl App {
             text: Viewport::create(hwnd, instance, palette, View::Text)?,
             editors: RefCell::default(),
             cache: Cache::new(DEFAULT_LIMIT),
-            woken: Arc::default(),
+            woken,
             typed: RefCell::default(),
             status: StatusBar::create(hwnd, instance)?,
             tabs: RefCell::new(Tabs::default()),
@@ -579,7 +700,17 @@ impl App {
             noticed: RefCell::default(),
             checking: Cell::new(false),
             copying: Cell::new(false),
-            auto_reload: Cell::new(false),
+            settings: RefCell::new(settings),
+            store: store.filter(|_| recorder.is_some()),
+            recorder,
+            noted: RefCell::default(),
+            before: RefCell::default(),
+            looks: RefCell::default(),
+            restoring: RefCell::default(),
+            conflicts: RefCell::default(),
+            touched: RefCell::default(),
+            work: RefCell::default(),
+            later: RefCell::default(),
             reloading: RefCell::default(),
         };
         app.update_font();
@@ -589,18 +720,21 @@ impl App {
         Ok(app)
     }
 
-    fn start(&self) {
+    fn start(&self, paths: &[PathBuf], note: Option<&str>) {
         self.layout();
         // SAFETY: shows our own window.
         let _ = unsafe { ShowWindow(self.hwnd, SW_SHOWNORMAL) };
         timing::since_launch("window");
-        let paths: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+        self.restore();
         if paths.is_empty() {
             self.refresh();
         } else {
-            self.open(&paths);
+            self.open(paths);
         }
         self.focus();
+        if let Some(note) = note {
+            self.say(note);
+        }
     }
 
     /// The editor of the active tab, once its file is there.
@@ -693,6 +827,14 @@ impl App {
             let asked = Instant::now();
             let started = {
                 let mut tabs = self.tabs.borrow_mut();
+                let known = std::path::absolute(path)
+                    .ok()
+                    .and_then(|path| tabs.find(&path));
+                if known.is_some_and(|id| self.conflicts.borrow().contains_key(&id)) {
+                    // It has changes that must not be lost.
+                    tabs.open(path);
+                    continue;
+                }
                 tabs.open(path)
                     .and_then(|id| tabs.active().map(|tab| (id, tab.path.clone())))
             };
@@ -711,6 +853,7 @@ impl App {
 
     fn on_loaded(&self, loaded: Loaded) {
         let id = loaded.id;
+        let restored = self.before_loaded(&loaded);
         let given_up = self.reloading.borrow_mut().remove(&id);
         let old = self.editors.borrow().get(&id).cloned();
         if let Some(old) = &old {
@@ -729,13 +872,33 @@ impl App {
             }
         }
         self.noticed.borrow_mut().remove(&id);
-        let result = loaded.result.and_then(|opened| {
-            let (source, cache) = (opened.source.clone(), self.cache.clone());
-            let host = host(self.hwnd, &self.woken);
-            let editor = Editor::new(source, &opened.first, cache, host);
-            let mut editor = editor.map_err(|error| format!("No thread to read it: {error}"))?;
+        let result = loaded.result.and_then(|arrived| {
+            let limit = self.settings.borrow().copy_limit;
+            let host = host(self.hwnd, &self.woken, self.store.clone(), limit);
+            let cache = self.cache.clone();
+            let (opened, editor) = match arrived {
+                Arrived::Conflict(recovered, trouble) => {
+                    return Err(self.conflict(id, recovered, &trouble));
+                }
+                Arrived::File(opened) | Arrived::Saved(opened, _) | Arrived::Damaged(opened) => {
+                    let editor = Editor::new(opened.source.clone(), &opened.first, cache, host);
+                    (opened, editor)
+                }
+                Arrived::Restored(source, recovered) => {
+                    let opened = Opened {
+                        source: source.clone(),
+                        first: Arc::default(),
+                    };
+                    let (added, pieces) = (recovered.added.clone(), recovered.pieces.clone());
+                    let editor = Editor::restored(source, added, pieces, cache, host);
+                    (opened, editor)
+                }
+            };
+            let mut editor = editor.map_err(|error| format!("It cannot be read: {error}"))?;
             if let Some(old) = &old {
                 editor.show_like(&old.borrow());
+            } else if let Some(look) = self.looks.borrow_mut().remove(&id) {
+                editor.set_look(&look);
             }
             Ok((opened, Rc::new(RefCell::new(editor))))
         });
@@ -747,11 +910,63 @@ impl App {
         if !known {
             self.editors.borrow_mut().remove(&id);
         }
+        self.keep(id);
+        if old.is_some()
+            && let Some(editor) = self.editors.borrow().get(&id)
+        {
+            // The changes to the old one were given up.
+            editor.borrow().doc().log_anew();
+        }
+        if let Some((needed, torn)) = restored {
+            self.settle_patch(id);
+            self.one_is_back(needed);
+            if torn && let Some(editor) = self.editors.borrow().get(&id) {
+                editor
+                    .borrow_mut()
+                    .tell("Oxied ended while it wrote. The very last changes may be missing");
+            }
+        }
         let active = self.tabs.borrow().active().map(|tab| tab.id);
         self.show_names();
         if known && active == Some(id) {
             self.refresh_content();
         }
+    }
+
+    /// Takes note of what is known about a tab of the last time: the copy that
+    /// it needs, and whether the end of its journal is missing.
+    fn before_loaded(&self, loaded: &Loaded) -> Option<(Option<PathBuf>, bool)> {
+        if !self.restoring.borrow_mut().remove(&loaded.id) {
+            return None;
+        }
+        let folder = self.store.as_ref()?;
+        Some(match &loaded.result {
+            Ok(Arrived::Restored(_, recovered)) => (recovered.copy(folder), recovered.torn),
+            Ok(Arrived::Conflict(recovered, _)) => (recovered.copy(folder), recovered.torn),
+            Ok(Arrived::Damaged(_)) => {
+                self.tabs.borrow_mut().renew(loaded.id);
+                self.before.borrow_mut().damaged += 1;
+                (None, false)
+            }
+            Ok(Arrived::Saved(_, path)) => {
+                self.tabs.borrow_mut().rename(loaded.id, path.clone());
+                (None, false)
+            }
+            _ => (None, false),
+        })
+    }
+
+    /// Adds a tab without a file.
+    fn add_untitled(&self) {
+        let id = self.tabs.borrow_mut().add_untitled();
+        let result = Ok(Arrived::File(keep::untitled()));
+        self.refresh();
+        self.on_loaded(Loaded { id, result });
+    }
+
+    fn title(&self) -> String {
+        let tabs = self.tabs.borrow();
+        tabs.active().map_or_else(String::new, Tab::title)
     }
 
     /// Shows the tabs as they are now.
@@ -778,6 +993,8 @@ impl App {
     fn name(&self, tab: &Tab) -> String {
         let editors = self.editors.borrow();
         let dirty = editors.get(&tab.id).is_some_and(|e| e.borrow().dirty());
+        // The same when their file is not what it was.
+        let dirty = dirty || self.conflicts.borrow().contains_key(&tab.id);
         format!("{}{}", if dirty { "*" } else { "" }, tab.title())
     }
 
@@ -819,11 +1036,12 @@ impl App {
             let tabs = self.tabs.borrow();
             match tabs.active() {
                 None => {
-                    let hint = "Open a file with Ctrl+O, or drop one here.";
+                    let hint =
+                        "Open a file with Ctrl+O, or drop one here. Ctrl+N starts a new one.";
                     (hint.to_string(), None)
                 }
                 Some(tab) => {
-                    let path = tab.path.display();
+                    let path = tab.label();
                     match &tab.state {
                         State::Loading => (format!("Opening {path}"), None),
                         State::Failed(why) => {
@@ -878,7 +1096,7 @@ impl App {
         };
         let parts: [String; 7] = {
             let tabs = self.tabs.borrow();
-            let path = tabs.active().map(|tab| tab.path.display().to_string());
+            let path = tabs.active().map(Tab::label);
             let path = path.unwrap_or_default();
             match (tabs.active().map(|tab| &tab.state), self.editor()) {
                 (None, _) => first("Ready".into()),
@@ -889,7 +1107,18 @@ impl App {
                 (_, Some(editor)) => {
                     let id = tabs.active().map(|tab| tab.id);
                     let found = id.and_then(|id| self.noticed.borrow().get(&id).copied());
-                    describe(path, &editor.borrow(), found)
+                    let mut parts = describe(path, &editor.borrow(), found);
+                    if let Some(progress) = id.and_then(|id| self.progress(id)) {
+                        parts[5] = progress;
+                    } else if editor.borrow().dirty()
+                        && self
+                            .recorder
+                            .as_ref()
+                            .is_some_and(|r| r.problem().is_some())
+                    {
+                        parts[5] = "Not saved, not kept".into();
+                    }
+                    parts
                 }
                 _ => first(format!("Opening {path}")),
             }
@@ -915,17 +1144,30 @@ impl App {
         // SAFETY: changes the menu of our own window.
         unsafe {
             let bar = GetMenu(self.hwnd);
-            let auto = if self.auto_reload.get() {
-                MF_CHECKED
-            } else {
-                MF_UNCHECKED
+            let checks = {
+                let settings = self.settings.borrow();
+                [
+                    (AUTO_RELOAD, settings.auto_reload),
+                    (SESSION, settings.session),
+                ]
             };
-            CheckMenuItem(bar, u32::from(AUTO_RELOAD), (MF_BYCOMMAND | auto).0);
+            for (id, on) in checks {
+                let state = if on { MF_CHECKED } else { MF_UNCHECKED };
+                CheckMenuItem(bar, u32::from(id), (MF_BYCOMMAND | state).0);
+            }
+            let conflict = self.active_id();
+            let conflict = conflict.is_some_and(|id| self.conflicts.borrow().contains_key(&id));
+            let on = |on| MF_BYCOMMAND | if on { MF_ENABLED } else { MF_GRAYED };
+            let _ = EnableMenuItem(bar, u32::from(LOCATE), on(conflict));
+            let dirty = editor.as_ref().is_some_and(|e| e.borrow().dirty());
+            let _ = EnableMenuItem(bar, u32::from(EXPORT_CHANGES), on(conflict || dirty));
+            let _ = EnableMenuItem(bar, u32::from(PATCH), on(dirty));
             let rows = ROW..ROW + 4;
             let groups = GROUP..GROUP + 4;
             let encodings = ENCODING..ENCODING + 4;
             let ids = [GO_TO].into_iter().chain(TEXT_VIEW..=LINKED);
             let ids = ids.chain(UNDO..=OVERWRITE);
+            let ids = ids.chain([SAVE, SAVE_AS, SAVE_SELECTION]);
             for id in ids.chain(rows).chain(groups).chain(encodings) {
                 let _ = EnableMenuItem(bar, u32::from(id), MF_BYCOMMAND | state);
             }
@@ -955,6 +1197,7 @@ impl App {
                 (REDO, editor.can_redo()),
                 (CUT, some),
                 (COPY, some),
+                (SAVE_SELECTION, some),
             ];
             for (id, _) in gray.into_iter().filter(|(_, usable)| !usable) {
                 let _ = EnableMenuItem(bar, u32::from(id), MF_BYCOMMAND | MF_GRAYED);
@@ -1016,8 +1259,7 @@ impl App {
 
     fn path(&self) -> String {
         let tabs = self.tabs.borrow();
-        tabs.active()
-            .map_or_else(String::new, |tab| tab.path.display().to_string())
+        tabs.active().map_or_else(String::new, Tab::label)
     }
 
     /// Yes or no. "No" is what Enter chooses.
@@ -1046,8 +1288,7 @@ impl App {
         };
         names.is_empty()
             || self.ask(&format!(
-                "Changes to {} are not saved, and this version of Oxied cannot save yet.\n\n\
-                 Go on and lose them?",
+                "Changes to {} are not saved.\n\nGo on and lose them?",
                 names.join(", ")
             ))
     }
@@ -1058,7 +1299,7 @@ impl App {
         let idle =
             unsafe { GetForegroundWindow() == self.hwnd && IsWindowEnabled(self.hwnd).as_bool() };
         let Some(editor) = self.editor() else { return };
-        if !idle || self.checking.get() {
+        if !idle || self.checking.get() || self.active_id().is_some_and(|id| self.working(id)) {
             return;
         }
         let Some(id) = self.tabs.borrow().active().map(|tab| tab.id) else {
@@ -1096,7 +1337,7 @@ impl App {
             return;
         }
         self.refresh_status();
-        let busy = self.reloading.borrow().contains_key(&id);
+        let busy = self.reloading.borrow().contains_key(&id) || self.working(id);
         if found != OnDisk::Changed || busy {
             return;
         }
@@ -1108,7 +1349,7 @@ impl App {
                 self.path()
             ))
         } else {
-            self.auto_reload.get()
+            self.settings.borrow().auto_reload
                 || self.ask(&format!(
                     "Another program changed {}.\n\nRead it again?",
                     self.path()
@@ -1125,7 +1366,12 @@ impl App {
             let tabs = self.tabs.borrow();
             tabs.active().map(|tab| (tab.id, tab.path.clone()))
         };
-        let Some((id, path)) = tab else { return };
+        let Some((id, path)) = tab.filter(|(_, path)| !path.as_os_str().is_empty()) else {
+            return;
+        };
+        if self.working(id) || self.conflicts.borrow().contains_key(&id) {
+            return;
+        }
         let Some(editor) = self.editor() else {
             // It failed the last time, or is still being read.
             self.open(&[path]);
@@ -1258,16 +1504,53 @@ impl App {
     fn on_wake(&self) {
         // First, so that whatever comes from now on wakes again.
         self.woken.store(false, Ordering::Release);
-        let Some(editor) = self.editor() else { return };
+        self.do_later();
+        let Some(editor) = self.editor() else {
+            return;
+        };
         if editor.borrow_mut().wake() {
             self.on_changed();
             self.on_question();
+            self.do_later();
             return;
         }
         for port in self.views() {
             port.arrived();
         }
         self.refresh_status();
+    }
+
+    /// Whether a command has to wait until everything typed is in the content.
+    fn wait_for_typing(&self, command: u16) -> bool {
+        let typing = match command {
+            SAVE | SAVE_AS | PATCH | EXPORT_CHANGES | SAVE_SELECTION | CLOSE | RELOAD => {
+                self.editor().is_some_and(|e| e.borrow().typing())
+            }
+            EXIT => self.editors.borrow().values().any(|e| e.borrow().typing()),
+            _ => false,
+        };
+        let mut later = self.later.borrow_mut();
+        if typing && !later.contains(&command) {
+            later.push(command);
+        }
+        typing
+    }
+
+    /// Carries out what had to wait, as soon as it can.
+    fn do_later(&self) {
+        for editor in self.editors.borrow().values() {
+            if !self.later.borrow().is_empty() && editor.borrow().typing() {
+                editor.borrow_mut().wake();
+            }
+        }
+        for command in std::mem::take(&mut *self.later.borrow_mut()) {
+            // It waits again if it has to.
+            // SAFETY: posts plain values to our own window.
+            let _ = unsafe {
+                let command = WPARAM(usize::from(command));
+                PostMessageW(Some(self.hwnd), WM_APP_LATER, command, LPARAM(0))
+            };
+        }
     }
 
     /// Changes how the active file is shown.
@@ -1327,7 +1610,22 @@ impl App {
 
     fn on_command(&self, id: u16) {
         let started = Instant::now();
+        if self.wait_for_typing(id) {
+            return;
+        }
         match id {
+            NEW => self.add_untitled(),
+            SAVE | SAVE_AS => return self.save(id == SAVE_AS, false),
+            PATCH => return self.patch(),
+            SAVE_SELECTION => return self.export_selection(),
+            EXPORT_CHANGES => return self.export_changes(),
+            LOCATE => return self.locate(),
+            SESSION => {
+                self.toggle_session();
+                self.refresh_menu();
+                return;
+            }
+            RECOVERY => return self.about_recovery(),
             OPEN => {
                 let paths = file_dialog::ask_files(self.hwnd);
                 if !paths.is_empty() {
@@ -1336,17 +1634,8 @@ impl App {
                 return;
             }
             CLOSE => {
-                if !self.may_lose(false) {
-                    return;
-                }
-                let closed = self.tabs.borrow_mut().close_active();
-                if let Some(tab) = closed {
-                    self.asked.borrow_mut().retain(|(id, _)| *id != tab.id);
-                    self.editors.borrow_mut().remove(&tab.id);
-                    self.noticed.borrow_mut().remove(&tab.id);
-                    self.reloading.borrow_mut().remove(&tab.id);
-                    self.refresh();
-                }
+                self.ask_close();
+                return;
             }
             NEXT | PREVIOUS => {
                 self.tabs.borrow_mut().step(id == PREVIOUS);
@@ -1363,7 +1652,9 @@ impl App {
                 return;
             }
             AUTO_RELOAD => {
-                self.auto_reload.set(!self.auto_reload.get());
+                let on = !self.settings.borrow().auto_reload;
+                self.settings.borrow_mut().auto_reload = on;
+                self.save_settings();
                 self.refresh_menu();
             }
             UNDO => self.input(Input::Undo),
@@ -1418,7 +1709,7 @@ impl App {
     }
 
     fn exit(&self) {
-        if self.may_lose(true) {
+        if self.ready_to_end() {
             // SAFETY: our own window, on its thread.
             let _ = unsafe { DestroyWindow(self.hwnd) };
         }
@@ -1499,12 +1790,28 @@ impl App {
                 self.on_copied(*copied);
                 Some(LRESULT(0))
             }
+            WM_APP_SAVED => {
+                // SAFETY: only the threads of `keep` post this, with a box.
+                let finished = unsafe { Box::from_raw(lparam.0 as *mut keep::Finished) };
+                self.on_finished(*finished);
+                Some(LRESULT(0))
+            }
+            WM_APP_LATER => {
+                self.on_command(wparam.0 as u16);
+                Some(LRESULT(0))
+            }
+            WM_COPYDATA => {
+                let paths = instance::taken_over(self.hwnd, lparam)?;
+                self.open(&paths);
+                Some(LRESULT(1))
+            }
             WM_TIMER if wparam.0 == CHECK_TIMER => {
                 self.check();
                 let copies = self.editor().is_some_and(|e| e.borrow().copied().is_some());
-                if copies {
+                if copies || !self.work.borrow().is_empty() {
                     self.refresh_status();
                 }
+                self.note_session();
                 Some(LRESULT(0))
             }
             WM_ACTIVATE => {
@@ -1517,14 +1824,11 @@ impl App {
                 None
             }
             WM_CLOSE => {
-                self.exit();
+                self.on_command(EXIT);
                 Some(LRESULT(0))
             }
             // Windows then says that this program holds up the shutdown.
-            WM_QUERYENDSESSION => {
-                let dirty = self.editors.borrow().values().any(|e| e.borrow().dirty());
-                Some(LRESULT(isize::from(!dirty)))
-            }
+            WM_QUERYENDSESSION => Some(LRESULT(isize::from(self.can_end()))),
             WM_APP_PAINTED => {
                 self.on_painted(wparam.0);
                 Some(LRESULT(0))

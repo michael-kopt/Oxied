@@ -16,12 +16,14 @@ use std::time::Instant;
 
 use crate::added::Added;
 use crate::metrics;
-use crate::pieces::ADDED;
+use crate::pieces::{ADDED, ORIGINAL};
 use crate::source::Source;
 
 pub const PAGE: usize = 64 * 1024;
 /// Pages from here on are of what was added, see [`crate::pieces`].
 const ADDED_PAGE: u64 = ADDED / PAGE as u64;
+/// How many pages every original has for itself.
+const ORIGINAL_PAGES: u64 = ORIGINAL / PAGE as u64;
 /// Of the cache, in bytes.
 pub const DEFAULT_LIMIT: usize = 128 * 1024 * 1024;
 
@@ -66,6 +68,10 @@ pub struct Host {
     /// Where files that only this program reads are put. Without it, no
     /// file is copied and all that is added stays in memory.
     pub private: Option<PathBuf>,
+    /// Where copies of originals are put that are to be there after a crash.
+    pub recovery: Option<PathBuf>,
+    /// A file up to this length is copied before it is edited.
+    pub copy_limit: u64,
 }
 
 impl fmt::Debug for Host {
@@ -81,6 +87,8 @@ impl Host {
             wake: Arc::new(|| {}),
             background: || {},
             private: None,
+            recovery: None,
+            copy_limit: crate::source::COPY_LIMIT,
         }
     }
 }
@@ -89,6 +97,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     // Nothing here leaves its data half changed when it panics.
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
+
+/// The originals by number, with their lengths. One that nothing needs any
+/// more is gone, but keeps its number.
+pub type Originals = Arc<Vec<(u64, Option<Arc<dyn Source>>)>>;
 
 type Key = (u64, u64);
 
@@ -179,8 +191,7 @@ struct Queue {
 
 struct Shared {
     file: u64,
-    source: Mutex<Arc<dyn Source>>,
-    len: u64,
+    originals: Mutex<Originals>,
     added: Arc<Added>,
     cache: Arc<Cache>,
     queue: Mutex<Queue>,
@@ -201,11 +212,24 @@ impl fmt::Debug for Pager {
 
 impl Pager {
     pub fn new(source: Arc<dyn Source>, cache: Arc<Cache>, host: Host) -> io::Result<Self> {
+        let added = Arc::new(Added::new(host.private.clone()));
+        Self::with_added(source, added, cache, host)
+    }
+
+    /// The same with something that was added before.
+    pub fn with_added(
+        source: Arc<dyn Source>,
+        added: Arc<Added>,
+        cache: Arc<Cache>,
+        host: Host,
+    ) -> io::Result<Self> {
+        if source.len() >= ORIGINAL {
+            return Err(io::Error::other("the file is too long"));
+        }
         let shared = Arc::new(Shared {
             file: cache.files.fetch_add(1, Ordering::Relaxed),
-            len: source.len(),
-            source: Mutex::new(source),
-            added: Arc::new(Added::new(host.private.clone())),
+            originals: Mutex::new(Arc::new(vec![(source.len(), Some(source))])),
+            added,
             cache,
             queue: Mutex::default(),
             work: Condvar::new(),
@@ -217,8 +241,48 @@ impl Pager {
         Ok(Self { shared })
     }
 
+    /// The original that the file is now.
     pub fn source(&self) -> Arc<dyn Source> {
-        lock(&self.shared.source).clone()
+        let originals = lock(&self.shared.originals);
+        let last = originals
+            .iter()
+            .rev()
+            .find_map(|(_, source)| source.clone());
+        last.unwrap_or_else(|| Arc::new(crate::source::Memory(Vec::new())))
+    }
+
+    pub fn originals(&self) -> Originals {
+        lock(&self.shared.originals).clone()
+    }
+
+    /// Where the store has the original that the file is now.
+    pub fn base(&self) -> u64 {
+        (lock(&self.shared.originals).len() as u64 - 1) * ORIGINAL
+    }
+
+    /// The file was saved, and is this one now. Returns where the store has
+    /// it. `None` when there is no number left for it.
+    pub fn add_source(&self, source: Arc<dyn Source>) -> Option<u64> {
+        let mut originals = lock(&self.shared.originals);
+        let start = originals.len() as u64 * ORIGINAL;
+        if start >= ADDED {
+            return None;
+        }
+        Arc::make_mut(&mut originals).push((source.len(), Some(source)));
+        drop(originals);
+        lock(&self.shared.queue).failed.clear();
+        Some(start)
+    }
+
+    /// Closes the originals but the last, unless they are needed.
+    pub fn keep_sources(&self, needed: impl Fn(u64) -> bool) {
+        let mut originals = lock(&self.shared.originals);
+        let last = originals.len() - 1;
+        for (number, original) in Arc::make_mut(&mut originals).iter_mut().enumerate() {
+            if number < last && !needed(number as u64) {
+                original.1 = None;
+            }
+        }
     }
 
     pub fn added(&self) -> &Arc<Added> {
@@ -227,7 +291,11 @@ impl Pager {
 
     /// Reads from somewhere else that has the same bytes.
     pub fn replace_source(&self, source: Arc<dyn Source>) {
-        *lock(&self.shared.source) = source;
+        let mut originals = lock(&self.shared.originals);
+        if let Some(last) = Arc::make_mut(&mut originals).last_mut() {
+            *last = (source.len(), Some(source));
+        }
+        drop(originals);
         lock(&self.shared.queue).failed.clear();
     }
 
@@ -240,7 +308,7 @@ impl Pager {
     }
 
     fn page_len(&self, page: u64) -> usize {
-        page_len(self.len(), page)
+        page_len(&lock(&self.shared.originals), page)
     }
 
     fn page(&self, page: u64) -> Result<Arc<Vec<u8>>, Miss> {
@@ -283,11 +351,18 @@ impl Pager {
 
 impl Bytes for Pager {
     fn len(&self) -> u64 {
-        self.shared.len
+        lock(&self.shared.originals)[0].0
     }
 
     fn read(&self, start: u64, count: usize) -> Result<Vec<u8>, Miss> {
-        let limit = if start < ADDED { self.len() } else { u64::MAX };
+        let limit = if start < ADDED {
+            let number = start / ORIGINAL;
+            let originals = lock(&self.shared.originals);
+            let len = originals.get(number as usize).map_or(0, |(len, _)| *len);
+            number * ORIGINAL + len
+        } else {
+            u64::MAX
+        };
         let end = start.saturating_add(count as u64).min(limit);
         let mut out = Vec::with_capacity(end.saturating_sub(start) as usize);
         let mut at = start;
@@ -310,23 +385,30 @@ impl Drop for Pager {
     }
 }
 
-fn page_len(len: u64, page: u64) -> usize {
+fn page_len(originals: &Originals, page: u64) -> usize {
     // Of what was added, only whole pages are read this way.
     if page >= ADDED_PAGE {
         return PAGE;
     }
-    let left = len.saturating_sub(page.saturating_mul(PAGE as u64));
+    let number = (page / ORIGINAL_PAGES) as usize;
+    let len = originals.get(number).map_or(0, |(len, _)| *len);
+    let left = len.saturating_sub(page % ORIGINAL_PAGES * PAGE as u64);
     left.min(PAGE as u64) as usize
 }
 
 fn read_page(shared: &Shared, page: u64) -> Result<Vec<u8>, String> {
-    let mut bytes = vec![0; page_len(shared.len, page)];
+    let originals = lock(&shared.originals).clone();
+    let mut bytes = vec![0; page_len(&originals, page)];
     let read = if page >= ADDED_PAGE {
         let start = (page - ADDED_PAGE) * PAGE as u64;
         shared.added.read_at(start, &mut bytes)
     } else {
-        let source = lock(&shared.source).clone();
-        source.read_at(page * PAGE as u64, &mut bytes)
+        match originals.get((page / ORIGINAL_PAGES) as usize) {
+            Some((_, Some(source))) => {
+                source.read_at(page % ORIGINAL_PAGES * PAGE as u64, &mut bytes)
+            }
+            _ => Err(io::Error::other("the old file is closed")),
+        }
     };
     match read {
         Ok(n) if n == bytes.len() => Ok(bytes),

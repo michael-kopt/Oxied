@@ -84,17 +84,32 @@ function WaitFor([scriptblock]$test, [int]$ms = 5000) {
     $false
 }
 
+# Settings and session of the tests, never those of the user.
+$TestData = Join-Path $Root 'data'
 # Starts the program and waits for its window. ArgumentList quotes the paths.
-function Launch([string[]]$paths) {
+# Every start is the first one, unless -Keep leaves the session of the last.
+# With -Stage it ends by itself at a point named in the program.
+function Start-Program([string[]]$paths, [switch]$Keep, [string]$Stage) {
+    if (-not $Keep) { Remove-Item $TestData -Recurse -Force -ErrorAction SilentlyContinue }
+    [void][IO.Directory]::CreateDirectory($TestData)
     $info = [Diagnostics.ProcessStartInfo]::new($Exe); $info.UseShellExecute = $false
+    $info.Environment['LOCALAPPDATA'] = $info.Environment['APPDATA'] = $TestData
+    if ($Stage) { $info.Environment['OXIED_STAGE'] = $Stage }
     foreach ($path in $paths) { $info.ArgumentList.Add($path) }
-    $script:p = [Diagnostics.Process]::Start($info)
-    if (-not (WaitFor { $script:p.Refresh(); $script:p.HasExited -or $script:p.MainWindowHandle -ne 0 } 10000) -or $p.HasExited) { throw 'no window' }
+    [Diagnostics.Process]::Start($info)
+}
+# Finds the parts of the window of $p.
+function Use-Window {
     $script:main = $script:p.MainWindowHandle
     $script:tabStrip = [W]::FindWindowEx($main, 0, 'SysTabControl32', 0)
     $script:statusBar = [W]::FindWindowEx($main, 0, 'msctls_statusbar32', 0)
     $script:hexView = [W]::FindNamed($main, 0, 'OxiedViewport', 'Hex view')
     $script:editor = $script:textView = [W]::FindNamed($main, 0, 'OxiedViewport', 'Text view')
+}
+function Launch([string[]]$paths, [switch]$Keep, [string]$Stage) {
+    $script:p = Start-Program $paths -Keep:$Keep -Stage $Stage
+    if (-not (WaitFor { $script:p.Refresh(); $script:p.HasExited -or $script:p.MainWindowHandle -ne 0 } 10000) -or $p.HasExited) { throw 'no window' }
+    Use-Window
 }
 # Closes it as a user would; the exit code, or 'killed'.
 function Quit {
@@ -141,8 +156,27 @@ function Answer([string]$key) {
         Start-Sleep -Milliseconds 200
     }
     [W]::keybd_event($vk, 0, 0, [UIntPtr]::Zero); [W]::keybd_event($vk, 0, 2, [UIntPtr]::Zero)
-    if (-not (WaitFor { [W]::IsWindowEnabled($script:main) })) { throw "the question is still there; language $('{0:X}' -f [W]::Language($script:textView))" }
+    # A window that is gone, as after the question of the exit, is not enabled.
+    if (-not (WaitFor { [W]::IsWindowEnabled($script:main) -or $script:p.HasExited })) { (Picture 'answer-failed').Dispose(); throw "the question '$(Question)' is still there; in front: $([W]::GetForegroundWindow() -eq $box); language $('{0:X}' -f [W]::Language($script:textView))" }
     Start-Sleep -Milliseconds 100
+}
+# Presses a key in the box in front, and waits until it is gone.
+function Dismiss([int]$key) {
+    $box = [W]::GetLastActivePopup($script:main); [void](WaitFor { [W]::Front($box) } 3000); Start-Sleep -Milliseconds 200
+    [W]::keybd_event($key, 0, 0, [UIntPtr]::Zero); [W]::keybd_event($key, 0, 2, [UIntPtr]::Zero)
+    if (-not (WaitFor { [W]::IsWindowEnabled($script:main) })) { throw 'the message is still there' }
+    Start-Sleep -Milliseconds 100
+}
+# Types a path into a dialog of Windows for files, and confirms it.
+function TypePath([string]$path) {
+    if (-not (Asked)) { throw 'no dialog for files' }
+    Start-Sleep -Milliseconds 700
+    [Windows.Forms.SendKeys]::SendWait(($path -replace '[+^%~(){}\[\]]', '{$0}') + '{ENTER}'); Start-Sleep -Milliseconds 300
+}
+# The text of the question that is asked now.
+function Question {
+    $box = [W]::GetLastActivePopup($script:main); $all = [Windows.Automation.AutomationElement]::FromHandle($box).FindAll('Children', [Windows.Automation.Condition]::TrueCondition)
+    ($all | ForEach-Object { $_.Current.Name }) -join ' | '
 }
 # All of the active file, through the clipboard: text, or the digits of the hex
 # view. The caret and the selection change.

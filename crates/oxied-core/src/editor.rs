@@ -11,13 +11,18 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
+use crate::added::Added;
+use crate::document::Moved;
 use crate::document::{Change, Document, Edit, Kind, Snapshot};
 use crate::encoding::{self, Encoding};
 use crate::hex::Format;
 use crate::jump::Jump;
 use crate::lines::{Found, LineIndex};
 use crate::pages::{Bytes, Cache, Host, Miss, Pager};
+use crate::pieces::Pieces;
+use crate::recovery::Log;
 use crate::rows::{Layout, Row};
+use crate::source::Folders;
 use crate::source::{How, Progress, Refusal, Source};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,6 +137,22 @@ enum Task {
     Input(View, Input),
 }
 
+/// How a file is looked at: what comes back with it after a restart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Look {
+    pub show: Show,
+    pub focus: View,
+    pub caret: u64,
+    pub anchor: u64,
+    pub top: [u64; 2],
+    pub left: [usize; 2],
+    pub encoding: Encoding,
+    pub wrap: bool,
+    pub linked: bool,
+    pub format: Format,
+    pub overwrite: [bool; 2],
+}
+
 /// What the user has to decide before the file can be edited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Question {
@@ -152,7 +173,12 @@ enum Guard {
     Safe,
     /// The user wants to look at it only.
     Refused,
+    /// It is written to now.
+    Patched,
 }
+
+/// Why nothing can be typed while the file is patched.
+const PATCHED: &str = "The changes are being written into the file";
 
 /// How much of a view can be seen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -256,13 +282,34 @@ impl Editor {
     ) -> io::Result<Self> {
         let pager = Pager::new(source, cache, host.clone())?;
         pager.put(0, first.to_vec());
+        Self::with(Document::new(pager), first, host)
+    }
+
+    /// Content that was edited before the program ended. `source` is safe
+    /// from other programs already.
+    pub fn restored(
+        source: Arc<dyn Source>,
+        added: Arc<Added>,
+        pieces: Pieces,
+        cache: Arc<Cache>,
+        host: Host,
+    ) -> io::Result<Self> {
+        let pager = Pager::with_added(source, added, cache, host.clone())?;
+        let doc = Document::restored(pager, pieces);
+        let mut first = vec![0; encoding::SAMPLE.min(doc.len() as usize)];
+        let read = doc.snapshot().read_at(0, &mut first)?;
+        first.truncate(read);
+        Self::with(doc, &first, host)
+    }
+
+    fn with(doc: Document, first: &[u8], host: Host) -> io::Result<Self> {
         let sample = &first[..first.len().min(encoding::SAMPLE)];
         let (encoding, binary) = encoding::detect(sample);
         let start = mark(encoding, first);
         let view = if binary { View::Hex } else { View::Text };
         let line_break = encoding::line_break(encoding, first);
         let mut editor = Self {
-            doc: Document::new(pager),
+            doc,
             guard: Guard::Open,
             secured: Arc::default(),
             question: None,
@@ -376,6 +423,57 @@ impl Editor {
             .read(range.start, (range.end - range.start) as usize)
     }
 
+    pub fn set_log(&mut self, log: Arc<Log>) {
+        self.doc.set_log(log);
+    }
+
+    pub fn doc(&self) -> &Document {
+        &self.doc
+    }
+
+    /// See [`Document::start_saving`].
+    pub fn start_saving(&mut self) -> Vec<Range<u64>> {
+        self.doc.start_saving()
+    }
+
+    /// Nothing can be edited until this is over.
+    pub fn start_patching(&mut self) {
+        self.doc.start_saving();
+        self.guard = Guard::Patched;
+    }
+
+    /// With `None` it failed. `source` is then the file as it is open now,
+    /// if that is another one.
+    pub fn saving_failed(&mut self, source: Option<Arc<dyn Source>>) {
+        self.doc.saving_failed();
+        if matches!(self.guard, Guard::Patched) {
+            self.guard = Guard::Open;
+        }
+        if let Some(source) = source {
+            self.doc.pager().replace_source(source);
+            self.doc.log_anew();
+            self.recount();
+        }
+    }
+
+    /// See [`Document::saved_as`].
+    pub fn saved_as(&mut self, source: Arc<dyn Source>, moved: Moved, patched: bool) {
+        self.doc.saved_as(source, moved, patched);
+        self.guard = Guard::Open;
+        if self.doc.dirty() && self.source().exposed() {
+            // Edited meanwhile: the new file needs care at once.
+            self.secure(How::Usual);
+        }
+        self.recount();
+    }
+
+    /// The same bytes come from somewhere else now.
+    fn recount(&mut self) {
+        if let Some(index) = &self.index {
+            index.edit(Arc::new(self.doc.snapshot()), &[]);
+        }
+    }
+
     /// What the user has to be asked, once.
     pub fn take_question(&mut self) -> Option<Question> {
         self.question.take()
@@ -399,21 +497,42 @@ impl Editor {
         }
     }
 
+    pub fn look(&self) -> Look {
+        Look {
+            show: self.show,
+            focus: self.focus,
+            caret: self.place.caret,
+            anchor: self.place.anchor,
+            top: self.place.top,
+            left: self.place.left,
+            encoding: self.encoding,
+            wrap: self.wrap,
+            linked: self.linked,
+            format: self.format,
+            overwrite: self.overwrite,
+        }
+    }
+
     /// Shows this file as another was shown, of which it is a newer state.
     pub fn show_like(&mut self, other: &Editor) {
+        self.sizes = other.sizes;
+        self.set_look(&other.look());
+    }
+
+    pub fn set_look(&mut self, other: &Look) {
         (self.wrap, self.linked) = (other.wrap, other.linked);
         (self.format, self.show) = (other.format, other.show);
-        (self.focus, self.sizes) = (other.focus, other.sizes);
+        self.focus = other.focus;
         self.overwrite = other.overwrite;
         self.set_encoding(other.encoding);
         let len = self.len();
         self.place = Place {
-            caret: other.place.caret.min(len),
-            anchor: other.place.anchor.min(len),
-            top: other.place.top.map(|top| top.min(len)),
+            caret: other.caret.min(len),
+            anchor: other.anchor.min(len),
+            top: other.top.map(|top| top.min(len)),
+            left: other.left,
             goal: None,
             half: None,
-            ..other.place
         };
         self.count_lines();
         self.reveal_soon();
@@ -610,6 +729,7 @@ impl Editor {
         self.line = None;
         let why = match self.guard {
             Guard::Refused => "This file is open for reading only",
+            Guard::Patched => PATCHED,
             Guard::Working(_, true) => "The file can be edited when it is copied",
             _ if self.queue.len() >= INPUTS => "Not typed: the file does not answer",
             _ => {
@@ -664,6 +784,12 @@ impl Editor {
         secured || before != (self.place, self.queue.len(), self.revision)
     }
 
+    /// Whether something was typed that is not in the content yet.
+    pub fn typing(&self) -> bool {
+        let mut tasks = self.queue.iter();
+        tasks.any(|task| matches!(task, Task::Input(..))) && !matches!(self.guard, Guard::Patched)
+    }
+
     /// Whether commands wait for bytes.
     pub fn waiting(&self) -> bool {
         !self.queue.is_empty()
@@ -711,7 +837,7 @@ impl Editor {
     fn guarded(&mut self) -> bool {
         match self.guard {
             Guard::Safe => true,
-            Guard::Working(..) => false,
+            Guard::Working(..) | Guard::Patched => false,
             Guard::Refused => {
                 self.drop_inputs();
                 false
@@ -735,11 +861,17 @@ impl Editor {
         let Some(folder) = self.host.private.clone() else {
             return;
         };
+        let (recovery, limit) = (self.host.recovery.clone(), self.host.copy_limit);
         let progress = Arc::new(Progress::default());
         let (source, wake) = (self.source(), self.host.wake.clone());
         let (theirs, result) = (progress.clone(), self.secured.clone());
         let work = move || {
-            let secured = source.secure(how, &folder, &theirs);
+            let folders = Folders {
+                private: &folder,
+                recovery: recovery.as_deref(),
+                limit,
+            };
+            let secured = source.secure(how, &folders, &theirs);
             *result.lock().unwrap_or_else(PoisonError::into_inner) = Some(secured);
             wake();
         };
@@ -765,10 +897,11 @@ impl Editor {
             Ok(source) => {
                 if let Some(source) = source {
                     self.doc.pager().replace_source(source);
+                    if self.doc.dirty() {
+                        self.doc.log_anew();
+                    }
                 }
-                if let Some(index) = &self.index {
-                    index.edit(Arc::new(self.doc.snapshot()), &[]);
-                }
+                self.recount();
                 self.guard = Guard::Safe;
                 return true;
             }

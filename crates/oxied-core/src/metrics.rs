@@ -15,6 +15,31 @@ pub fn set_sink(sink: impl Fn(&str) + Send + Sync + 'static) {
     let _ = SINK.set(Box::new(sink));
 }
 
+/// Whether [`stage`] would stop there.
+pub fn staged(name: &str) -> bool {
+    let chosen = std::env::var("OXIED_STAGE").unwrap_or_default();
+    chosen.split('=').next() == Some(name)
+}
+
+/// For tests: stops the program at a point where that could do harm.
+/// `OXIED_STAGE` has the name of the point, and with `=` a file after it: then
+/// the thread makes this file and waits there, so that the power can go.
+pub fn stage(name: &str) {
+    static CHOSEN: OnceLock<Option<String>> = OnceLock::new();
+    let chosen = CHOSEN.get_or_init(|| std::env::var("OXIED_STAGE").ok());
+    let Some(chosen) = chosen else { return };
+    match chosen.split_once('=') {
+        None if chosen == name => std::process::abort(),
+        Some((chosen, file)) if chosen == name => {
+            let _ = std::fs::write(file, name);
+            loop {
+                std::thread::park();
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn enabled() -> bool {
     SINK.get().is_some()
 }

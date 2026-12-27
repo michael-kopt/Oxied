@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 pub mod added;
+pub mod digest;
 pub mod document;
 pub mod editor;
 pub mod encoding;
@@ -15,8 +16,13 @@ pub mod jump;
 pub mod lines;
 pub mod metrics;
 pub mod pages;
+pub mod patch;
 pub mod pieces;
+pub mod recovery;
 pub mod rows;
+pub mod save;
+pub mod session;
+pub mod settings;
 pub mod source;
 pub mod tabs;
 pub mod text;
@@ -35,6 +41,16 @@ pub mod testing {
 
     /// Where tests create files: `OXIED_TEST_DIR` when set (`.cargo/config.toml`
     /// points it at a test folder), else the system temporary folder.
+    /// How the program handles files, as far as std can do that.
+    pub fn files() -> crate::save::Files {
+        crate::save::Files {
+            identify: |_| None,
+            replace: |new, target| std::fs::rename(new, target),
+            free: |_| None,
+            links: |_| 1,
+        }
+    }
+
     pub fn temp_root() -> PathBuf {
         let root = std::env::var_os("OXIED_TEST_DIR")
             .map(PathBuf::from)

@@ -13,7 +13,7 @@ $stamp = (Get-Item $huge).LastWriteTimeUtc; $length = (Get-Item $huge).Length
 $small = "$fx\small.bin"; [IO.File]::WriteAllBytes($small, [byte[]](0..63))
 function Length { (Status)[1] }
 try {
-    Launch $huge
+    Launch '--no-session', $huge
     [void](WaitOpened 'huge.bin'); $before = Length
     Chord 0x11 0x24; $first = BytesAt 0 8
     Check 'a binary file starts in overwrite mode' ((Status)[6] -eq 'OVR') "status='$((Status) -join '|')'"
@@ -47,7 +47,7 @@ try {
     $code = Quit; Check 'without changes it closes at once' ($code -eq 0) "exit=$code"
     $now = Get-Item $huge; Check 'the file is as it was' ($now.Length -eq $length -and $now.LastWriteTimeUtc -eq $stamp) "$($now.Length) $($now.LastWriteTimeUtc)"
 
-    Launch $small
+    Launch '--no-session', $small
     [void](WaitOpened 'small.bin'); Chord 0x11 0x24
     Keys 'a'
     Check 'one digit is not a byte yet' ((WaitFor { (Status)[2] -match 'typing A_' }) -and (Title) -eq 'small.bin - Oxied') "status='$((Status) -join '|')'"
@@ -64,7 +64,7 @@ try {
     Check 'and works in insert mode' (WaitFor { (Length) -match '^66 ' }) "status='$((Status) -join '|')'"
     $wanted = 'C3 ' + (((1..63) + 1, 2 | ForEach-Object { '{0:X2}' -f $_ }) -join ' ')
     $all = Everything; Check 'all bytes are what they should be' ($all -eq $wanted) "'$all'"
-    Chord 0x11 0x57; Answer 'y'
+    Chord 0x11 0x57; Answer 'n'
     Check 'a tab closes when its changes may go' (WaitFor { (Title) -eq 'Oxied' }) "'$(Title)'"
     $code = Quit; Check 'it closes cleanly' ($code -eq 0) "exit=$code"
 } catch { Check 'the script ran to its end' $false "$_ at line $($_.InvocationInfo.ScriptLineNumber)" }
