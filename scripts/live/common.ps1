@@ -19,12 +19,18 @@ public static class W {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string name, IntPtr title);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr h);
+    [DllImport("user32.dll")] public static extern IntPtr GetLastActivePopup(IntPtr h);
     [DllImport("user32.dll")] public static extern bool RedrawWindow(IntPtr h, IntPtr area, IntPtr region, uint flags);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int x, int y, int data, UIntPtr extra);
     [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "FindWindowExW")] public static extern IntPtr FindNamed(IntPtr parent, IntPtr after, string name, string title);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
     [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr LoadKeyboardLayout(string id, uint flags);
+    [DllImport("user32.dll")] public static extern bool UnloadKeyboardLayout(IntPtr layout);
+    [DllImport("user32.dll")] static extern IntPtr GetKeyboardLayout(uint thread);
+    public static int Language(IntPtr h) { return (int)(GetKeyboardLayout(GetWindowThreadProcessId(h, IntPtr.Zero)).ToInt64() & 0xFFFF); }
     [DllImport("kernel32.dll")] static extern IntPtr GlobalAlloc(uint flags, UIntPtr size);
     [DllImport("kernel32.dll")] static extern IntPtr GlobalLock(IntPtr h);
     [DllImport("kernel32.dll")] static extern bool GlobalUnlock(IntPtr h);
@@ -113,6 +119,36 @@ function Chord([int[]]$mods, [int]$key) {
     [W]::keybd_event($key, 0, 2, [UIntPtr]::Zero)
     foreach ($m in $mods) { [W]::keybd_event($m, 0, 2, [UIntPtr]::Zero) }
     Start-Sleep -Milliseconds 100
+}
+
+# Types text into the window in front, which has to be the program's.
+function Keys([string]$text) {
+    if (-not (WaitFor { [W]::Front($script:main) } 2000)) { throw 'not in front: input not sent' }
+    Start-Sleep -Milliseconds 50
+    [Windows.Forms.SendKeys]::SendWait(($text -replace '[+^%~(){}\[\]]', '{$0}')); Start-Sleep -Milliseconds 100
+}
+# Chooses from the menu, by its number; the menu itself is as Windows makes it.
+function Choose([int]$id) { [void][W]::PostMessage($main, 0x111, $id, 0); Start-Sleep -Milliseconds 150 }
+# Whether the program asks something; and the answer to it, y or n.
+function Asked([int]$ms = 5000) { WaitFor { $w = [W]::GetForegroundWindow(); $w -ne $script:main -and $w -ne 0 -and [W]::FindWindowEx(0, 0, '#32770', 0) -ne 0 -and -not [W]::IsWindowEnabled($script:main) } $ms }
+function Answer([string]$key) {
+    if (-not (Asked)) { throw 'nothing was asked' }
+    Start-Sleep -Milliseconds 300; $vk = [byte][char]$key.ToUpper(); $box = [W]::GetLastActivePopup($script:main)
+    if ([W]::GetForegroundWindow() -ne $box) {
+        # Something of Windows, such as the list of languages, can be in front.
+        Write-Host "INFO in front of the question: $([Windows.Automation.AutomationElement]::FromHandle([W]::GetForegroundWindow()).Current.ClassName)"
+        if (-not (WaitFor { [W]::Front($box) } 3000)) { throw 'the question does not come to the front' }
+        Start-Sleep -Milliseconds 200
+    }
+    [W]::keybd_event($vk, 0, 0, [UIntPtr]::Zero); [W]::keybd_event($vk, 0, 2, [UIntPtr]::Zero)
+    if (-not (WaitFor { [W]::IsWindowEnabled($script:main) })) { throw "the question is still there; language $('{0:X}' -f [W]::Language($script:textView))" }
+    Start-Sleep -Milliseconds 100
+}
+# All of the active file, through the clipboard: text, or the digits of the hex
+# view. The caret and the selection change.
+function Everything {
+    [Windows.Forms.Clipboard]::Clear(); Chord 0x11 0x41; Chord 0x11 0x43
+    [void](WaitFor { [Windows.Forms.Clipboard]::ContainsText() } 3000); [Windows.Forms.Clipboard]::GetText()
 }
 
 # What a view offers to screen readers. `Pattern $hexView` and so on.

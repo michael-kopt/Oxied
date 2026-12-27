@@ -1,6 +1,7 @@
 //! Counts the lines of a file in the background, so that any offset has a
-//! line number and any line an offset. Only the count at every [`BLOCK`]
-//! bytes is kept: 16 MB for 2 TiB.
+//! line number and any line an offset. Only the count of every block is kept:
+//! 16 MB for 2 TiB. After an edit, only the blocks it touched are counted
+//! again.
 //!
 //! A line ends with LF, CR or CRLF. The LF of a CRLF belongs to the line.
 
@@ -10,6 +11,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::document::Change;
 use crate::encoding::Encoding;
 use crate::metrics;
 use crate::pages::Host;
@@ -28,22 +30,107 @@ pub enum Found {
     TooFar(u64),
 }
 
-#[derive(Debug, Default)]
+/// Not counted yet.
+const UNKNOWN: u32 = u32::MAX;
+
+#[derive(Debug, Clone, Copy)]
+struct Block {
+    len: u32,
+    /// Line breaks in it.
+    breaks: u32,
+}
+
 struct State {
-    /// Line breaks before each block that was reached.
-    before: Vec<u64>,
-    scanned: u64,
-    done: bool,
+    source: Arc<dyn Source>,
+    /// Goes up with every edit; counts of an older one are dropped.
+    revision: u64,
+    /// The first `covered` bytes.
+    blocks: Vec<Block>,
+    covered: u64,
+    /// How many of them are not counted.
+    holes: usize,
     error: Option<String>,
     closed: bool,
+    /// Something was asked or edited that the thread has not looked at.
+    news: bool,
     ask_line: Option<u64>,
     line: Option<(u64, u64)>,
     ask_offset: Option<u64>,
     offset: Option<(u64, Found)>,
 }
 
+impl State {
+    fn done(&self) -> bool {
+        self.covered >= self.source.len()
+    }
+
+    /// The block that has this offset and where it starts, or the end.
+    fn block_at(&self, offset: u64) -> (usize, u64) {
+        let mut start = 0;
+        for (index, block) in self.blocks.iter().enumerate() {
+            let end = start + u64::from(block.len);
+            if offset < end {
+                return (index, start);
+            }
+            start = end;
+        }
+        (self.blocks.len(), start)
+    }
+
+    /// Replaces blocks by as many as this length needs, not counted.
+    fn put(&mut self, from: usize, to: usize, len: u64) {
+        let old = &self.blocks[from..to];
+        self.holes -= old.iter().filter(|block| block.breaks == UNKNOWN).count();
+        let old_len: u64 = old.iter().map(|block| u64::from(block.len)).sum();
+        self.covered = self.covered - old_len + len;
+        let mut left = len;
+        let mut new = Vec::new();
+        while left > 0 {
+            // A little more than usual is no reason for another block.
+            let most = 2 * BLOCK as u64;
+            let len = if left <= most { left } else { BLOCK as u64 };
+            new.push(Block {
+                len: len as u32,
+                breaks: UNKNOWN,
+            });
+            left -= len;
+        }
+        self.holes += new.len();
+        self.blocks.splice(from..to, new);
+    }
+
+    fn change(&mut self, change: Change, unit: u64) {
+        let Change {
+            at,
+            removed,
+            inserted,
+        } = change;
+        // Whether a CR counts depends on what follows it, which may be in the
+        // next block.
+        let (mut first, mut start) = self.block_at(at.min(self.covered));
+        if first > 0 && at < start + unit {
+            first -= 1;
+            start -= u64::from(self.blocks[first].len);
+        }
+        if first == self.blocks.len() {
+            return;
+        }
+        let odd = !removed.abs_diff(inserted).is_multiple_of(unit);
+        if at + removed >= self.covered || odd {
+            // The rest is counted anew, like what was never reached.
+            self.put(first, self.blocks.len(), 0);
+            return;
+        }
+        let (mut last, mut end) = (first, start);
+        while end < (at + removed).max(start + 1) {
+            end += u64::from(self.blocks[last].len);
+            last += 1;
+        }
+        self.put(first, last, end - start - removed + inserted);
+    }
+}
+
 struct Shared {
-    source: Arc<dyn Source>,
     encoding: Encoding,
     state: Mutex<State>,
     work: Condvar,
@@ -62,7 +149,7 @@ pub struct LineIndex {
 impl fmt::Debug for LineIndex {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LineIndex")
-            .field("scanned", &self.shared.lock().scanned)
+            .field("scanned", &self.scanned())
             .finish()
     }
 }
@@ -70,26 +157,54 @@ impl fmt::Debug for LineIndex {
 impl LineIndex {
     pub fn start(source: Arc<dyn Source>, encoding: Encoding, host: Host) -> io::Result<Self> {
         let shared = Arc::new(Shared {
-            source,
             encoding,
-            state: Mutex::default(),
+            state: Mutex::new(State {
+                source,
+                revision: 0,
+                blocks: Vec::new(),
+                covered: 0,
+                holes: 0,
+                error: None,
+                closed: false,
+                news: false,
+                ask_line: None,
+                line: None,
+                ask_offset: None,
+                offset: None,
+            }),
             work: Condvar::new(),
         });
         let theirs = shared.clone();
         thread::Builder::new().name("lines".into()).spawn(move || {
             (host.background)();
-            scan(&theirs, &host);
+            serve(&theirs, &host);
         })?;
         Ok(Self { shared })
     }
 
-    /// Bytes scanned so far; all of them when it is done.
+    /// Goes on with another revision. The changes that led to it were made
+    /// one after the other.
+    pub fn edit(&self, source: Arc<dyn Source>, changes: &[Change]) {
+        let mut state = self.shared.lock();
+        state.source = source;
+        state.revision += 1;
+        for &change in changes {
+            state.change(change, self.shared.encoding.unit() as u64);
+        }
+        state.error = None;
+        (state.line, state.offset) = (None, None);
+        (state.ask_line, state.ask_offset) = (None, None);
+        state.news = true;
+        self.shared.work.notify_one();
+    }
+
+    /// Bytes reached so far; all of them when it is done.
     pub fn scanned(&self) -> u64 {
-        self.shared.lock().scanned
+        self.shared.lock().covered
     }
 
     pub fn done(&self) -> bool {
-        self.shared.lock().done
+        self.shared.lock().done()
     }
 
     pub fn error(&self) -> Option<String> {
@@ -107,6 +222,7 @@ impl LineIndex {
         }
         if state.ask_line != Some(offset) {
             state.ask_line = Some(offset);
+            state.news = true;
             self.shared.work.notify_one();
         }
         None
@@ -123,6 +239,7 @@ impl LineIndex {
         }
         if state.ask_offset != Some(line) {
             state.ask_offset = Some(line);
+            state.news = true;
             self.shared.work.notify_one();
         }
         Found::Waiting
@@ -150,7 +267,7 @@ fn breaks(encoding: Encoding, bytes: &[u8], limit: usize) -> impl Iterator<Item 
     })
 }
 
-fn count(encoding: Encoding, bytes: &[u8], limit: usize) -> u64 {
+fn count_breaks(encoding: Encoding, bytes: &[u8], limit: usize) -> u64 {
     if encoding.unit() == 1 {
         // Plain counting is several times as fast, and most files have no CR.
         let part = &bytes[..limit];
@@ -170,137 +287,182 @@ fn count(encoding: Encoding, bytes: &[u8], limit: usize) -> u64 {
 }
 
 /// Reads `count` bytes at `start` and one unit more, where there is one.
-fn read(shared: &Shared, start: u64, count: usize, buf: &mut Vec<u8>) -> Result<usize, String> {
-    let left = shared.source.len().saturating_sub(start);
+fn read(
+    source: &dyn Source,
+    unit: usize,
+    start: u64,
+    count: usize,
+    buf: &mut Vec<u8>,
+) -> Result<usize, String> {
+    let left = source.len().saturating_sub(start);
     let count = left.min(count as u64) as usize;
-    let more = left.min((count + shared.encoding.unit()) as u64) as usize;
+    let more = left.min((count + unit) as u64) as usize;
     buf.resize(more, 0);
-    match shared.source.read_at(start, buf) {
+    match source.read_at(start, buf) {
         Ok(n) if n == more => Ok(count),
         Ok(_) => Err("the file is shorter than it was".into()),
         Err(error) => Err(error.to_string()),
     }
 }
 
-fn scan(shared: &Shared, host: &Host) {
-    let len = shared.source.len();
+fn serve(shared: &Shared, host: &Host) {
     let mut buf = Vec::with_capacity(BLOCK + 2);
-    let (mut at, mut lines) = (0, 0);
     let started = Instant::now();
     let mut told = started;
-    shared.lock().before.push(0);
-    while at < len {
-        answer(shared, host, &mut buf);
-        match read(shared, at, BLOCK, &mut buf) {
-            Ok(n) => {
-                lines += count(shared.encoding, &buf, n);
-                at += n as u64;
-            }
-            Err(reason) => {
-                shared.lock().error = Some(reason);
-                break;
-            }
+    let mut first = true;
+    let unit = shared.encoding.unit();
+    loop {
+        let answered = answer(shared, &mut buf);
+        if answered {
+            (host.wake)();
         }
         let mut state = shared.lock();
         if state.closed {
             return;
         }
-        state.scanned = at;
-        state.before.push(lines);
+        // Holes first: they are what the user works on.
+        let hole = (state.holes > 0).then(|| {
+            let mut start = 0;
+            let index = state.blocks.iter().position(|block| {
+                let found = block.breaks == UNKNOWN;
+                start += if found { 0 } else { u64::from(block.len) };
+                found
+            });
+            (index, start)
+        });
+        let (index, start, count) = match hole {
+            Some((Some(index), start)) => (Some(index), start, state.blocks[index].len as usize),
+            _ if !state.done() => (None, state.covered, BLOCK),
+            _ => (None, 0, 0),
+        };
+        if count == 0 || state.error.is_some() {
+            if !state.news {
+                drop(shared.work.wait(state));
+            }
+            continue;
+        }
+        let (source, revision) = (state.source.clone(), state.revision);
         drop(state);
-        if told.elapsed() >= TELL {
+        let read = read(&*source, unit, start, count, &mut buf);
+        let counted = read.map(|n| (n, count_breaks(shared.encoding, &buf, n)));
+        state = shared.lock();
+        if state.revision != revision {
+            continue;
+        }
+        match (counted, index) {
+            (Err(reason), _) => state.error = Some(reason),
+            (Ok((_, breaks)), Some(index)) => {
+                state.blocks[index].breaks = breaks as u32;
+                state.holes -= 1;
+            }
+            (Ok((n, breaks)), None) => {
+                state.blocks.push(Block {
+                    len: n as u32,
+                    breaks: breaks as u32,
+                });
+                state.covered += n as u64;
+            }
+        }
+        let done = state.done() || state.error.is_some();
+        if done && std::mem::take(&mut first) && metrics::enabled() {
+            let ms = started.elapsed().as_secs_f64() * 1000.0;
+            let at = state.covered;
+            metrics::log(format_args!("lines ms={ms:.0} bytes={at}"));
+        }
+        drop(state);
+        if done || told.elapsed() >= TELL {
             told = Instant::now();
             (host.wake)();
-        }
-    }
-    shared.lock().done = at >= len;
-    if metrics::enabled() {
-        let ms = started.elapsed().as_secs_f64() * 1000.0;
-        metrics::log(format_args!("lines ms={ms:.0} bytes={at} count={lines}"));
-    }
-    (host.wake)();
-    loop {
-        answer(shared, host, &mut buf);
-        let state = shared.lock();
-        if state.closed {
-            return;
-        }
-        if state.ask_line.is_none() && state.ask_offset.is_none() {
-            drop(shared.work.wait(state));
         }
     }
 }
 
 /// Answers what can be answered by now.
-fn answer(shared: &Shared, host: &Host, buf: &mut Vec<u8>) {
-    let (ask_line, ask_offset, stopped) = {
-        let state = shared.lock();
-        let stopped = state.done || state.error.is_some();
-        (state.ask_line, state.ask_offset, stopped)
+fn answer(shared: &Shared, buf: &mut Vec<u8>) -> bool {
+    let (ask_line, ask_offset, revision) = {
+        let mut state = shared.lock();
+        state.news = false;
+        (state.ask_line, state.ask_offset, state.revision)
     };
     let mut answered = false;
-    if let Some(offset) = ask_line {
-        let line = count_to(shared, offset, buf);
+    if let Some(offset) = ask_line
+        && let Some(line) = count_to(shared, offset, buf)
+    {
         let mut state = shared.lock();
         // Not if something else was asked meanwhile.
-        if state.ask_line == Some(offset) && (line.is_some() || stopped) {
+        if state.ask_line == Some(offset) && state.revision == revision {
             state.ask_line = None;
-            if let Some(line) = line {
-                state.line = Some((offset, line));
-                answered = true;
-            }
+            state.line = Some((offset, line));
+            answered = true;
         }
     }
     if let Some(line) = ask_offset {
-        let found = find_line(shared, line, stopped, buf);
+        let found = find_line(shared, line, buf);
         let mut state = shared.lock();
-        if found != Found::Waiting && state.ask_offset == Some(line) {
+        let still = state.ask_offset == Some(line) && state.revision == revision;
+        if found != Found::Waiting && still {
             state.ask_offset = None;
             state.offset = Some((line, found));
             answered = true;
         }
     }
-    if answered {
-        (host.wake)();
-    }
+    answered
 }
 
 fn count_to(shared: &Shared, offset: u64, buf: &mut Vec<u8>) -> Option<u64> {
-    let block = offset / BLOCK as u64;
-    let before = {
+    let (source, start, before) = {
         let state = shared.lock();
-        *state.before.get(usize::try_from(block).ok()?)?
+        if offset > state.covered {
+            return None;
+        }
+        let (index, start) = state.block_at(offset);
+        let mut before = 0;
+        for block in &state.blocks[..index] {
+            if block.breaks == UNKNOWN {
+                return None;
+            }
+            before += u64::from(block.breaks);
+        }
+        (state.source.clone(), start, before)
     };
-    let start = block * BLOCK as u64;
     let limit = (offset - start) as usize;
-    let n = read(shared, start, limit, buf).ok()?;
-    Some(before + count(shared.encoding, buf, n) + 1)
+    let n = read(&*source, shared.encoding.unit(), start, limit, buf).ok()?;
+    Some(before + count_breaks(shared.encoding, buf, n) + 1)
 }
 
-fn find_line(shared: &Shared, line: u64, stopped: bool, buf: &mut Vec<u8>) -> Found {
-    let breaks_before = line.saturating_sub(1);
-    if breaks_before == 0 {
+fn find_line(shared: &Shared, line: u64, buf: &mut Vec<u8>) -> Found {
+    let wanted = line.saturating_sub(1);
+    if wanted == 0 {
         return Found::At(0);
     }
-    let (block, before) = {
+    let (mut start, mut before) = (0, 0);
+    let (source, len) = {
         let state = shared.lock();
-        let last = state.before.last().copied().unwrap_or(0);
-        if breaks_before > last {
-            return if stopped {
-                Found::TooFar(last + 1)
-            } else {
-                Found::Waiting
-            };
+        let mut found = None;
+        for block in &state.blocks {
+            if block.breaks == UNKNOWN {
+                if state.error.is_some() {
+                    return Found::TooFar(before + 1);
+                }
+                return Found::Waiting;
+            }
+            if before + u64::from(block.breaks) >= wanted {
+                found = Some(block.len as usize);
+                break;
+            }
+            before += u64::from(block.breaks);
+            start += u64::from(block.len);
         }
-        // The break lies in the last block with fewer breaks before it.
-        let block = state.before.partition_point(|&n| n < breaks_before) - 1;
-        (block as u64, state.before[block])
+        match found {
+            Some(len) => (state.source.clone(), len),
+            None if state.done() || state.error.is_some() => return Found::TooFar(before + 1),
+            None => return Found::Waiting,
+        }
     };
-    let start = block * BLOCK as u64;
-    let Ok(n) = read(shared, start, BLOCK, buf) else {
+    let Ok(n) = read(&*source, shared.encoding.unit(), start, len, buf) else {
         return Found::TooFar(before + 1);
     };
-    let nth = (breaks_before - before - 1) as usize;
+    let nth = (wanted - before - 1) as usize;
     match breaks(shared.encoding, buf, n).nth(nth) {
         Some(end) => Found::At(start + end as u64),
         None => Found::TooFar(before + 1),
@@ -325,7 +487,7 @@ mod tests {
             wake: Arc::new(move || {
                 let _ = tell.lock().unwrap().send(());
             }),
-            background: || {},
+            ..Host::silent()
         };
         let index = LineIndex::start(Arc::new(Memory(bytes)), encoding, host).unwrap();
         Rig { index, woken }
@@ -397,5 +559,50 @@ mod tests {
         let rig = rig(Vec::new(), Encoding::Utf8);
         assert_eq!(rig.line(0), 1);
         assert_eq!(rig.offset(2), Found::TooFar(1));
+    }
+
+    #[test]
+    fn after_edits_the_lines_are_those_of_a_new_count() {
+        let mut seed = 77_u64;
+        let mut below = |limit: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as usize % limit.max(1)
+        };
+        for encoding in [Encoding::Utf8, Encoding::Utf16Le] {
+            let mut bytes: Vec<u8> = (0..3 * BLOCK).map(|_| b"a\r\n\0"[below(4)]).collect();
+            let rig = rig(bytes.clone(), encoding);
+            for round in 0..40 {
+                // At the edges of blocks more often than elsewhere.
+                let near = (below(4) * BLOCK + below(5)).saturating_sub(2);
+                let at = if round % 2 == 0 {
+                    near
+                } else {
+                    below(bytes.len())
+                };
+                let at = at.min(bytes.len());
+                let most = [3, 3, BLOCK + 9][below(3)];
+                let removed = below(most).min(bytes.len() - at);
+                let new: Vec<u8> = (0..below(most)).map(|_| b"b\r\n\0"[below(4)]).collect();
+                let change = Change {
+                    at: at as u64,
+                    removed: removed as u64,
+                    inserted: new.len() as u64,
+                };
+                bytes.splice(at..at + removed, new);
+                rig.index.edit(Arc::new(Memory(bytes.clone())), &[change]);
+                let ask = below(bytes.len());
+                let expected = count_breaks(encoding, &bytes, ask / 2 * 2) + 1;
+                let ask = (ask / 2 * 2) as u64;
+                let line = loop {
+                    match rig.index.line_at(ask) {
+                        Some(line) => break line,
+                        None => rig.woken.recv_timeout(Duration::from_secs(10)).unwrap(),
+                    }
+                };
+                assert_eq!(line, expected, "round {round} {encoding:?} {change:?}");
+            }
+        }
     }
 }

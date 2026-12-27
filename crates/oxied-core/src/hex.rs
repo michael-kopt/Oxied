@@ -65,8 +65,53 @@ pub fn characters(bytes: &[u8]) -> String {
     shown.collect()
 }
 
+/// Bytes as pairs of digits with a space between them.
+pub fn digits(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 3);
+    for &byte in bytes {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        for digit in [byte >> 4, byte & 15] {
+            out.push(char::from(b"0123456789ABCDEF"[usize::from(digit)]));
+        }
+    }
+    out
+}
+
+/// Bytes from text such as `0A 1b`, `0x0A, 0x1B` or `0A1B`. `None` when there
+/// is anything else in it.
+pub fn parse(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() / 3 + 1);
+    let split = |c: char| c.is_whitespace() || matches!(c, ',' | ';');
+    for word in text.split(split).filter(|word| !word.is_empty()) {
+        let word = word
+            .strip_prefix("0x")
+            .or(word.strip_prefix("0X"))
+            .unwrap_or(word);
+        if word.is_empty() || !word.len().is_multiple_of(2) {
+            return None;
+        }
+        for pair in word.as_bytes().chunks(2) {
+            let digit = |c: u8| char::from(c).to_digit(16);
+            out.push((digit(pair[0])? << 4 | digit(pair[1])?) as u8);
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hex_is_read_in_the_usual_forms_only() {
+        for text in ["0A 1b", "0x0A, 0x1B", "0a1B\r\n"] {
+            assert_eq!(super::parse(text), Some(vec![0x0A, 0x1B]), "{text}");
+        }
+        for text in ["", "0A 1", "xy", "é0", "0x"] {
+            assert_eq!(super::parse(text), None, "{text}");
+        }
+    }
+
     use super::*;
 
     #[test]

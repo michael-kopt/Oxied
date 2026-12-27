@@ -1,10 +1,18 @@
 OXIED - KEYS
 
 Ctrl+O              Open files
+Ctrl+R              Read the file again
 Ctrl+W              Close the tab
 Ctrl+Tab            Next tab
 Ctrl+Shift+Tab      Previous tab
 Alt+F4              Exit
+
+Ctrl+Z              Undo, also Alt+Backspace
+Ctrl+Y              Redo, also Ctrl+Shift+Z
+Ctrl+X, C, V        Cut, copy, paste; also Shift+Del, Ctrl+Ins, Shift+Ins
+Ctrl+A              Select all
+Insert              Overwrite or insert
+Esc                 Drop the first digit of a byte
 
 Ctrl+G              Go to an offset or a line
 F6                  Other side of the split view

@@ -5,7 +5,7 @@
 use std::ops::Range;
 
 use crate::encoding::{Encoding, decode};
-use crate::pages::{Bytes, Miss, PAGE};
+use crate::pages::{Bytes, Miss};
 
 /// Columns of a row when lines do not wrap; a longer line goes on below.
 pub const MAX_ROW: usize = 4096;
@@ -137,8 +137,7 @@ impl Layout {
             let (part, at_end) = match window(bytes, start, count) {
                 Ok(found) => found,
                 Err(Miss::Failed(reason)) => {
-                    let next = (start / PAGE as u64 + 1) * PAGE as u64;
-                    let next = next.min(bytes.len());
+                    let next = bytes.edge_after(start).max(start);
                     return Ok(Row {
                         start,
                         end: next,
@@ -243,16 +242,25 @@ impl Layout {
         // The unit after `high`, needed to know the CR of a CRLF.
         let mut after = None;
         while high > low {
-            let page = (high - 1) / PAGE as u64 * PAGE as u64;
-            let from = self.align(high.saturating_sub(4096).max(page)).max(low);
-            let part = match bytes.read(from, (high - from) as usize) {
+            let mut from = self.align(high.saturating_sub(4096)).max(low);
+            let mut part = bytes.read(from, (high - from) as usize);
+            // Where the stretch starts that has the byte before `high`.
+            let mut edge = bytes.edge_before(high - 1).max(low);
+            if self.align(edge) < edge {
+                edge += 1;
+            }
+            if matches!(part, Err(Miss::Failed(_))) && from < edge && edge < high {
+                from = edge;
+                part = bytes.read(from, (high - from) as usize);
+            }
+            let part = match part {
                 Ok(part) => part,
                 // The text before it cannot be known: start anew after it, or
                 // with it when `pos` is inside.
-                Err(Miss::Failed(_)) if high.is_multiple_of(PAGE as u64) => {
+                Err(Miss::Failed(_)) if bytes.edge_after(high - 1) == high => {
                     return Ok((high, true));
                 }
-                Err(Miss::Failed(_)) => return Ok((page.max(self.start), true)),
+                Err(Miss::Failed(_)) => return Ok((edge.min(high), true)),
                 Err(pending) => return Err(pending),
             };
             for at in (0..part.len() / unit).rev().map(|i| i * unit) {
@@ -392,13 +400,18 @@ type Window = (Vec<u8>, bool);
 
 /// Bytes at `start`, and whether nothing readable follows them.
 fn window(bytes: &dyn Bytes, start: u64, count: usize) -> Result<Window, Miss> {
-    let edge = PAGE - (start % PAGE as u64) as usize;
     match bytes.read(start, count) {
         Ok(part) => {
             let at_end = start + part.len() as u64 >= bytes.len();
             Ok((part, at_end))
         }
-        Err(Miss::Failed(_)) if edge < count => Ok((bytes.read(start, edge)?, true)),
+        Err(Miss::Failed(reason)) => {
+            let edge = (bytes.edge_after(start) - start) as usize;
+            if edge == 0 || edge >= count {
+                return Err(Miss::Failed(reason));
+            }
+            Ok((bytes.read(start, edge)?, true))
+        }
         Err(miss) => Err(miss),
     }
 }
@@ -415,6 +428,7 @@ fn known(found: Result<Window, Miss>) -> Result<Result<Window, ()>, Miss> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pages::PAGE;
 
     /// Bytes in memory, one page of which may be unreadable.
     struct Known(Vec<u8>, Option<u64>);

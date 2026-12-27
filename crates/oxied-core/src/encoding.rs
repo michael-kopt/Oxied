@@ -105,6 +105,49 @@ const CP1252: [char; 32] = [
     '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9D}', 'ž', 'Ÿ',
 ];
 
+/// All of these bytes as text. What is not valid becomes U+FFFD.
+pub fn text(encoding: Encoding, bytes: &[u8]) -> String {
+    let (mut at, mut out) = (0, String::with_capacity(bytes.len()));
+    while let Some((c, n)) = decode(encoding, bytes, at, true) {
+        out.push(c);
+        at += n;
+    }
+    out
+}
+
+/// The bytes of a text, or the first character that the encoding lacks.
+pub fn encode(encoding: Encoding, text: &str) -> Result<Vec<u8>, char> {
+    match encoding {
+        Encoding::Utf8 => Ok(text.as_bytes().to_vec()),
+        Encoding::Utf16Le => Ok(text.encode_utf16().flat_map(u16::to_le_bytes).collect()),
+        Encoding::Utf16Be => Ok(text.encode_utf16().flat_map(u16::to_be_bytes).collect()),
+        Encoding::Windows1252 => {
+            let byte = |c: char| match u32::from(c) {
+                code @ (0..=0x7F | 0xA0..=0xFF) => Ok(code as u8),
+                _ => {
+                    let index = CP1252.iter().position(|&other| other == c).ok_or(c)?;
+                    Ok(0x80 + index as u8)
+                }
+            };
+            text.chars().map(byte).collect()
+        }
+    }
+}
+
+/// The line break that a text uses first; that of Windows if it has none.
+pub fn line_break(encoding: Encoding, sample: &[u8]) -> &'static str {
+    let unit = encoding.unit();
+    for at in (0..sample.len()).step_by(unit) {
+        match encoding.unit_at(sample, at) {
+            Some(0x0A) => return "\n",
+            Some(0x0D) if encoding.unit_at(sample, at + unit) == Some(0x0A) => return "\r\n",
+            Some(0x0D) => return "\r",
+            _ => {}
+        }
+    }
+    "\r\n"
+}
+
 /// Decodes one character at `pos`. Returns `None` when the bytes end inside
 /// a character and more may follow; at the end of the file a cut-off
 /// character becomes U+FFFD.
@@ -230,5 +273,24 @@ mod tests {
         assert_eq!(detect(b"\0a\0b\0c"), (Encoding::Utf16Be, false));
         assert!(detect(&[0, 1, 2, 3, 0, 0, 0, 0, 9]).1);
         assert!(!detect(b"").1);
+    }
+
+    #[test]
+    fn what_is_encoded_decodes_to_the_same() {
+        let text = "aé€\u{81}\n";
+        for encoding in Encoding::ALL {
+            let bytes = encode(encoding, text).unwrap();
+            let (mut at, mut back) = (0, String::new());
+            while let Some((c, n)) = decode(encoding, &bytes, at, true) {
+                back.push(c);
+                at += n;
+            }
+            assert_eq!(back, text);
+        }
+        assert_eq!(encode(Encoding::Windows1252, "aあ"), Err('あ'));
+        assert_eq!(encode(Encoding::Utf16Le, "😀").unwrap().len(), 4);
+        assert_eq!(line_break(Encoding::Utf16Le, b"a\0\r\0\n\0"), "\r\n");
+        assert_eq!(line_break(Encoding::Utf8, b"a\nb\r\n"), "\n");
+        assert_eq!(line_break(Encoding::Utf8, b"a\rb"), "\r");
     }
 }

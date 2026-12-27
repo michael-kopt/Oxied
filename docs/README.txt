@@ -1,8 +1,8 @@
 OXIED
 
 A text and hex editor for files of any size, for Windows 11 on x64
-processors. This is an early build: it shows files as text and hex. It
-cannot edit, search or save yet.
+processors. This is an early build: it shows files as text and hex and
+can edit them, but it cannot save or search yet.
 
 
 VIEWS
@@ -20,6 +20,24 @@ Ctrl+G goes to an offset or a line at once, even in a file of terabytes:
 A line number needs the lines before it counted, about a gigabyte in a second.
 The status bar shows how far that is, and offsets work meanwhile.
 
+EDITING
+
+Edits are kept in memory and in private temporary files; the file itself is
+not touched, and this version cannot save. It asks before changes are lost.
+
+The hex view starts in overwrite mode (OVR in the status bar): two digits
+replace a byte and the length stays. Press Insert for insert mode (INS), in
+which bytes can be put in and taken out. The text view starts in insert mode.
+Ctrl+Z takes back edits of both views, in the order they were made.
+
+Before the first edit, a file of up to 64 MB is copied to a private file in
+%LOCALAPPDATA%\Oxied\edits, which is gone when the tab closes. A larger file
+is not copied; instead other programs cannot write to it while it is open
+here. If one is writing to it already, the program offers to copy it.
+
+When another program changes an open file, the program offers to read it
+again. Until then it shows nothing of the new content.
+
 START
 
 There is nothing to install. Unpack the ZIP file into a folder of your own,
@@ -29,7 +47,7 @@ for example D:\Tools\Oxied, and start ox.exe, or give it files to open:
 
 You can also drop files on the window, or choose ox.exe in Explorer under
 "Open with". Administrator rights are not needed. To remove the program,
-delete that folder. It writes no settings yet.
+delete that folder, and %LOCALAPPDATA%\Oxied. It writes no settings yet.
 
 The program is not signed, so Windows does not know who made it. At the first
 start it may say "Windows protected your PC". Check the download first: in

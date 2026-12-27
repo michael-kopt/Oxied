@@ -14,8 +14,6 @@ $text = "$fx\lines.txt"; $wide = "$fx\wide.txt"; $old = "$fx\old.txt"; $utf16 = 
 [IO.File]::WriteAllText($utf16, "Grüße`nline two`n", [Text.Encoding]::Unicode)
 function Line { (AtCaret $textView 'Line').Trim() }
 function First($view) { ((ViewText $view) -split "`n")[0].Trim() }
-# Chooses from the menu, by its number; the menu itself is as Windows makes it.
-function Choose([int]$id) { [void][W]::PostMessage($main, 0x111, $id, 0); Start-Sleep -Milliseconds 150 }
 try {
     Launch $text
     Check 'text opens in the text view' ((WaitOpened 'lines.txt') -and [W]::IsWindowVisible($textView) -and -not [W]::IsWindowVisible($hexView)) "title='$(Title)'"

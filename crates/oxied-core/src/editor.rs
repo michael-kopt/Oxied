@@ -7,15 +7,18 @@
 use std::collections::VecDeque;
 use std::io;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
 
+use crate::document::{Change, Document, Edit, Kind, Snapshot};
 use crate::encoding::{self, Encoding};
 use crate::hex::Format;
 use crate::jump::Jump;
 use crate::lines::{Found, LineIndex};
-use crate::pages::{Bytes, Cache, Host, Miss, PAGE, Pager};
+use crate::pages::{Bytes, Cache, Host, Miss, Pager};
 use crate::rows::{Layout, Row};
-use crate::source::Source;
+use crate::source::{How, Progress, Refusal, Source};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -69,6 +72,86 @@ pub enum Command {
     ScrollTo(u64),
     /// Scrolls to the caret.
     Reveal,
+    /// Finds the rows again in all views, and scrolls to the caret.
+    Renew,
+}
+
+/// What changes the file.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Input {
+    /// Text from the keyboard. With `true` it is undone by itself, as what
+    /// an input method composed.
+    Type(Arc<str>, bool),
+    /// Half a byte, in the hex view.
+    Digit(u8),
+    Enter,
+    Backspace,
+    Delete,
+    /// Takes out what is selected, and nothing else.
+    Erase,
+    Paste(Clip),
+    Undo,
+    Redo,
+}
+
+/// What a clipboard holds.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Clip {
+    pub text: Option<Arc<str>>,
+    /// Bytes as they were in a file, and the encoding if they are text.
+    pub bytes: Option<(Arc<[u8]>, Option<Encoding>)>,
+}
+
+/// Does not show what it holds.
+impl std::fmt::Debug for Clip {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Clip")
+    }
+}
+
+/// Does not show what the user wrote.
+impl std::fmt::Debug for Input {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Input::Type(..) => "Type",
+            Input::Digit(_) => "Digit",
+            Input::Enter => "Enter",
+            Input::Backspace => "Backspace",
+            Input::Delete => "Delete",
+            Input::Erase => "Erase",
+            Input::Paste(_) => "Paste",
+            Input::Undo => "Undo",
+            Input::Redo => "Redo",
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+enum Task {
+    View(View, Command),
+    Input(View, Input),
+}
+
+/// What the user has to decide before the file can be edited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Question {
+    /// Another program writes to it: copy it, or only look at it?
+    Busy,
+    /// It is not what is shown any more: read it again?
+    Changed,
+}
+
+type Secured = Result<Option<Arc<dyn Source>>, Refusal>;
+
+/// Whether other programs can still change the bytes under the edits.
+enum Guard {
+    Open,
+    /// A thread takes care of it. With `true` that takes long, and nobody
+    /// waits for it.
+    Working(Arc<Progress>, bool),
+    Safe,
+    /// The user wants to look at it only.
+    Refused,
 }
 
 /// How much of a view can be seen.
@@ -99,6 +182,8 @@ pub struct Frame {
     pub left: usize,
     pub caret: u64,
     pub selection: Range<u64>,
+    /// The first digit of a byte that has only that yet.
+    pub half: Option<u8>,
     pub len: u64,
     /// `false` when some of it is still being read.
     pub complete: bool,
@@ -113,12 +198,26 @@ struct Place {
     goal: Option<usize>,
     top: [u64; 2],
     left: [usize; 2],
+    half: Option<u8>,
 }
 
 const QUEUE: usize = 64;
+/// Of what the user typed while bytes are waited for; that is not dropped
+/// lightly.
+const INPUTS: usize = 4096;
+/// Why a key that changes the length does nothing in the hex view.
+const FIXED: &str = "Press Insert first to change the length";
 
 pub struct Editor {
-    pager: Pager,
+    doc: Document,
+    guard: Guard,
+    secured: Arc<Mutex<Option<Secured>>>,
+    question: Option<Question>,
+    /// By view: typing replaces what is there.
+    overwrite: [bool; 2],
+    line_break: &'static str,
+    /// Goes up with every change of the content.
+    revision: u64,
     host: Host,
     index: Option<LineIndex>,
     encoding: Encoding,
@@ -131,7 +230,7 @@ pub struct Editor {
     focus: View,
     sizes: [Size; 2],
     place: Place,
-    queue: VecDeque<(View, Command)>,
+    queue: VecDeque<Task>,
     line: Option<u64>,
     note: Option<String>,
     /// The caret was visible, and is to stay so when rows change.
@@ -161,8 +260,15 @@ impl Editor {
         let (encoding, binary) = encoding::detect(sample);
         let start = mark(encoding, first);
         let view = if binary { View::Hex } else { View::Text };
+        let line_break = encoding::line_break(encoding, first);
         let mut editor = Self {
-            pager,
+            doc: Document::new(pager),
+            guard: Guard::Open,
+            secured: Arc::default(),
+            question: None,
+            overwrite: [true, false],
+            line_break,
+            revision: 0,
             host,
             index: None,
             encoding,
@@ -180,6 +286,7 @@ impl Editor {
                 goal: None,
                 top: [0, start],
                 left: [0; 2],
+                half: None,
             },
             queue: VecDeque::new(),
             line: None,
@@ -194,7 +301,7 @@ impl Editor {
     }
 
     pub fn len(&self) -> u64 {
-        self.pager.len()
+        self.doc.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -203,6 +310,113 @@ impl Editor {
 
     pub fn binary(&self) -> bool {
         self.binary
+    }
+
+    /// Whether there are changes that are not on the disk.
+    pub fn dirty(&self) -> bool {
+        self.doc.dirty()
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.doc.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.doc.can_redo()
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Where the bytes come from that were not edited.
+    pub fn source(&self) -> Arc<dyn Source> {
+        self.doc.pager().source()
+    }
+
+    /// This revision, for threads.
+    pub fn snapshot(&self) -> Snapshot {
+        self.doc.snapshot()
+    }
+
+    pub fn overwrite(&self) -> bool {
+        self.overwrite[self.focus as usize]
+    }
+
+    pub fn toggle_overwrite(&mut self) {
+        self.overwrite[self.focus as usize] = !self.overwrite();
+        self.place.half = None;
+        self.note = None;
+    }
+
+    pub fn half(&self) -> Option<u8> {
+        self.place.half
+    }
+
+    /// Forgets the first digit of a byte. `false` when there is none.
+    pub fn drop_half(&mut self) -> bool {
+        self.place.half.take().is_some()
+    }
+
+    pub fn select_all(&mut self) {
+        let first = match self.focus {
+            View::Hex => 0,
+            View::Text => self.start,
+        };
+        self.doc.close_step();
+        self.place.half = None;
+        self.place.goal = None;
+        (self.place.anchor, self.place.caret) = (first, self.len());
+    }
+
+    /// The selected bytes, if they are there already.
+    pub fn selected(&self) -> Result<Vec<u8>, Miss> {
+        let range = self.selection();
+        self.doc
+            .read(range.start, (range.end - range.start) as usize)
+    }
+
+    /// What the user has to be asked, once.
+    pub fn take_question(&mut self) -> Option<Question> {
+        self.question.take()
+    }
+
+    /// Does not let this file be edited.
+    pub fn refuse_edits(&mut self) {
+        self.guard = Guard::Refused;
+    }
+
+    /// Has the file copied, so that it can be edited after that.
+    pub fn work_on_copy(&mut self) {
+        self.secure(How::Copy);
+    }
+
+    /// How many bytes are copied, while a copy is made that takes long.
+    pub fn copied(&self) -> Option<u64> {
+        match &self.guard {
+            Guard::Working(progress, true) => Some(progress.done.load(Ordering::Relaxed)),
+            _ => None,
+        }
+    }
+
+    /// Shows this file as another was shown, of which it is a newer state.
+    pub fn show_like(&mut self, other: &Editor) {
+        (self.wrap, self.linked) = (other.wrap, other.linked);
+        (self.format, self.show) = (other.format, other.show);
+        (self.focus, self.sizes) = (other.focus, other.sizes);
+        self.overwrite = other.overwrite;
+        self.set_encoding(other.encoding);
+        let len = self.len();
+        self.place = Place {
+            caret: other.place.caret.min(len),
+            anchor: other.place.anchor.min(len),
+            top: other.place.top.map(|top| top.min(len)),
+            goal: None,
+            half: None,
+            ..other.place
+        };
+        self.count_lines();
+        self.reveal_soon();
     }
 
     pub fn encoding(&self) -> Encoding {
@@ -244,6 +458,10 @@ impl Editor {
         a.min(b)..a.max(b)
     }
 
+    pub fn tell(&mut self, note: &str) {
+        self.note = Some(note.into());
+    }
+
     /// Something that went wrong or is waited for, for the status bar.
     pub fn note(&self) -> Option<&str> {
         self.note.as_deref()
@@ -263,7 +481,7 @@ impl Editor {
     /// Lines are counted once the text is looked at.
     fn count_lines(&mut self) {
         if self.index.is_none() && self.shows(View::Text) {
-            let source = self.pager.source().clone();
+            let source = Arc::new(self.doc.snapshot());
             match LineIndex::start(source, self.encoding, self.host.clone()) {
                 Ok(index) => self.index = Some(index),
                 Err(error) => self.note = Some(format!("Lines are not counted: {error}")),
@@ -284,6 +502,7 @@ impl Editor {
         if self.shows(view) && self.focus != view {
             self.focus = view;
             self.place.goal = None;
+            self.place.half = None;
         }
     }
 
@@ -311,8 +530,9 @@ impl Editor {
         }
         self.keep = self.keep || self.caret_shown();
         self.encoding = encoding;
-        let head = self.pager.read(0, encoding.bom().len());
-        self.start = head.map_or(0, |head| mark(encoding, &head));
+        let head = self.doc.read(0, 4096).unwrap_or_default();
+        self.start = mark(encoding, &head);
+        self.line_break = encoding::line_break(encoding, &head);
         self.index = None;
         self.line = None;
         self.count_lines();
@@ -361,12 +581,12 @@ impl Editor {
 
     /// Shows the caret where it is.
     fn reveal_soon(&mut self) {
-        self.enqueue(self.focus, Command::Reveal);
+        self.enqueue(self.focus, Command::Renew);
         self.run();
     }
 
     fn enqueue(&mut self, view: View, command: Command) {
-        if let (Some((other, Command::Scroll(sum))), Command::Scroll(more)) =
+        if let (Some(Task::View(other, Command::Scroll(sum))), Command::Scroll(more)) =
             (self.queue.back_mut(), command)
             && *other == view
         {
@@ -374,7 +594,7 @@ impl Editor {
             return;
         }
         if self.queue.len() < QUEUE {
-            self.queue.push_back((view, command));
+            self.queue.push_back(Task::View(view, command));
         }
     }
 
@@ -383,6 +603,23 @@ impl Editor {
         self.line = None;
         self.enqueue(view, command);
         self.run();
+    }
+
+    /// Changes the file, as soon as what that needs is there.
+    pub fn input(&mut self, view: View, input: Input) {
+        self.line = None;
+        let why = match self.guard {
+            Guard::Refused => "This file is open for reading only",
+            Guard::Working(_, true) => "The file can be edited when it is copied",
+            _ if self.queue.len() >= INPUTS => "Not typed: the file does not answer",
+            _ => {
+                self.note = None;
+                self.queue.push_back(Task::Input(view, input));
+                self.run();
+                return;
+            }
+        };
+        self.note = Some(why.into());
     }
 
     pub fn jump(&mut self, jump: Jump) {
@@ -398,7 +635,7 @@ impl Editor {
     fn show_line(&mut self) {
         let Some(line) = self.line else { return };
         if self.index.is_none() {
-            let source = self.pager.source().clone();
+            let source = Arc::new(self.doc.snapshot());
             self.index = LineIndex::start(source, self.encoding, self.host.clone()).ok();
         }
         let Some(index) = &self.index else { return };
@@ -420,10 +657,11 @@ impl Editor {
     /// Goes on with what was waited for. Call it when the host was woken.
     /// `true` when something changed that the views show.
     pub fn wake(&mut self) -> bool {
-        let before = (self.place, self.queue.len());
+        let before = (self.place, self.queue.len(), self.revision);
+        let secured = self.take_secured();
         self.show_line();
         self.run();
-        before != (self.place, self.queue.len())
+        secured || before != (self.place, self.queue.len(), self.revision)
     }
 
     /// Whether commands wait for bytes.
@@ -432,13 +670,31 @@ impl Editor {
     }
 
     fn run(&mut self) {
-        while let Some(&(view, command)) = self.queue.front() {
+        while let Some(task) = self.queue.front().cloned() {
             let before = self.place;
-            match self.apply(view, command) {
-                Ok(()) => {}
+            let result = match task {
+                Task::View(view, command) => self.apply(view, command).map(|()| false),
+                Task::Input(_, Input::Undo) if !self.can_undo() => Ok(false),
+                Task::Input(_, Input::Redo) if !self.can_redo() => Ok(false),
+                Task::Input(view, input) => {
+                    if !self.guarded() {
+                        return;
+                    }
+                    self.apply_input(view, &input)
+                }
+            };
+            match result {
+                Ok(false) => {}
+                Ok(true) => {
+                    // The views follow before anything else is done.
+                    self.queue.pop_front();
+                    let renew = Task::View(self.focus, Command::Renew);
+                    self.queue.push_front(renew);
+                    continue;
+                }
                 Err(Miss::Pending(page)) => {
                     self.place = before;
-                    self.pager.want(0, vec![page]);
+                    self.doc.pager().want(0, vec![page]);
                     return;
                 }
                 Err(Miss::Failed(reason)) => {
@@ -447,6 +703,270 @@ impl Editor {
                 }
             }
             self.queue.pop_front();
+        }
+    }
+
+    /// Whether nobody else can change the bytes any more. If not, that is
+    /// seen to, and the host is woken after it.
+    fn guarded(&mut self) -> bool {
+        match self.guard {
+            Guard::Safe => true,
+            Guard::Working(..) => false,
+            Guard::Refused => {
+                self.drop_inputs();
+                false
+            }
+            Guard::Open if self.host.private.is_none() || !self.source().exposed() => {
+                self.guard = Guard::Safe;
+                true
+            }
+            Guard::Open => {
+                self.secure(How::Usual);
+                false
+            }
+        }
+    }
+
+    fn drop_inputs(&mut self) {
+        self.queue.retain(|task| matches!(task, Task::View(..)));
+    }
+
+    fn secure(&mut self, how: How) {
+        let Some(folder) = self.host.private.clone() else {
+            return;
+        };
+        let progress = Arc::new(Progress::default());
+        let (source, wake) = (self.source(), self.host.wake.clone());
+        let (theirs, result) = (progress.clone(), self.secured.clone());
+        let work = move || {
+            let secured = source.secure(how, &folder, &theirs);
+            *result.lock().unwrap_or_else(PoisonError::into_inner) = Some(secured);
+            wake();
+        };
+        match thread::Builder::new().name("secure".into()).spawn(work) {
+            Ok(_) => self.guard = Guard::Working(progress, how == How::Copy),
+            Err(error) => {
+                self.drop_inputs();
+                self.note = Some(format!("Cannot be edited: {error}"));
+            }
+        }
+    }
+
+    /// Takes over what the thread did. `false` when it is not ready.
+    fn take_secured(&mut self) -> bool {
+        let secured = self
+            .secured
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let Some(secured) = secured else { return false };
+        self.guard = Guard::Open;
+        let refusal = match secured {
+            Ok(source) => {
+                if let Some(source) = source {
+                    self.doc.pager().replace_source(source);
+                }
+                if let Some(index) = &self.index {
+                    index.edit(Arc::new(self.doc.snapshot()), &[]);
+                }
+                self.guard = Guard::Safe;
+                return true;
+            }
+            Err(refusal) => refusal,
+        };
+        self.drop_inputs();
+        match refusal {
+            Refusal::Busy => self.question = Some(Question::Busy),
+            Refusal::Changed => self.question = Some(Question::Changed),
+            Refusal::Failed(why) => self.note = Some(format!("Cannot be edited: {why}")),
+        }
+        true
+    }
+
+    /// `true` when the content or the caret changed.
+    fn apply_input(&mut self, view: View, input: &Input) -> Result<bool, Miss> {
+        let hex = view == View::Hex;
+        let over = self.overwrite[view as usize];
+        // In the hex view, overwriting never changes the length.
+        let fixed = hex && over;
+        let selected = self.selection();
+        let caret = self.place.caret;
+        let layout = self.layout();
+        let refuse = |editor: &mut Self, why: &str| {
+            editor.note = Some(why.into());
+            Ok(false)
+        };
+        match input {
+            Input::Type(..) | Input::Enter if hex => Ok(false),
+            Input::Type(..) | Input::Enter => {
+                let (text, alone) = match input {
+                    Input::Type(text, alone) => (&**text, *alone),
+                    _ => (self.line_break, false),
+                };
+                let bytes = match self.encoded(text) {
+                    Ok(bytes) => bytes,
+                    Err(why) => return refuse(self, &why),
+                };
+                let mut range = selected;
+                if range.is_empty() {
+                    let at = layout.character(&self.doc, caret)?.max(self.start);
+                    range = at..at;
+                    if over && *input != Input::Enter {
+                        for _ in text.chars() {
+                            range.end = self.next_in_line(range.end)?;
+                        }
+                    }
+                }
+                let kind = if alone { Kind::Alone } else { Kind::Typed };
+                self.commit(range, bytes, kind);
+                if alone || *input == Input::Enter {
+                    self.doc.close_step();
+                }
+                Ok(true)
+            }
+            Input::Digit(_) if !hex => Ok(false),
+            Input::Digit(digit) => {
+                if fixed && selected.start >= self.len() {
+                    return refuse(self, FIXED);
+                }
+                let Some(high) = self.place.half else {
+                    self.place.half = Some(digit & 15);
+                    if fixed {
+                        let at = selected.start;
+                        (self.place.caret, self.place.anchor) = (at, at);
+                    }
+                    return Ok(true);
+                };
+                let range = if fixed { caret..caret + 1 } else { selected };
+                self.commit(range, vec![high << 4 | digit & 15], Kind::Typed);
+                Ok(true)
+            }
+            Input::Backspace if self.place.half.is_some() => {
+                self.place.half = None;
+                Ok(true)
+            }
+            Input::Backspace | Input::Delete | Input::Erase => {
+                let range = match input {
+                    _ if !selected.is_empty() => selected,
+                    Input::Backspace if hex => caret.saturating_sub(1)..caret,
+                    Input::Backspace if caret <= self.start => return Ok(false),
+                    Input::Backspace => layout.before(&self.doc, caret)?..caret,
+                    Input::Delete if hex => caret..(caret + 1).min(self.len()),
+                    Input::Delete => caret..layout.after(&self.doc, caret)?.max(caret),
+                    _ => return Ok(false),
+                };
+                if fixed {
+                    return refuse(self, FIXED);
+                }
+                if range.is_empty() {
+                    return Ok(false);
+                }
+                self.commit(range, Vec::new(), Kind::Erased);
+                Ok(true)
+            }
+            Input::Paste(clip) => {
+                let bytes = match self.pasted(view, clip) {
+                    Ok(bytes) => bytes,
+                    Err(why) => return refuse(self, &why),
+                };
+                let mut range = selected;
+                if fixed {
+                    range.end = range.start.saturating_add(bytes.len() as u64);
+                    if range.end > self.len() {
+                        return refuse(self, "Too long to overwrite what follows");
+                    }
+                } else if range.is_empty() && !hex {
+                    let at = layout.character(&self.doc, caret)?.max(self.start);
+                    range = at..at;
+                }
+                if bytes.is_empty() {
+                    return Ok(false);
+                }
+                self.commit(range, bytes, Kind::Alone);
+                Ok(true)
+            }
+            Input::Undo | Input::Redo => {
+                let done = match input {
+                    Input::Undo => self.doc.undo(),
+                    _ => self.doc.redo(),
+                };
+                let Some((changes, (caret, anchor))) = done else {
+                    return Ok(false);
+                };
+                self.changed(&changes);
+                (self.place.caret, self.place.anchor) = (caret, anchor);
+                Ok(true)
+            }
+        }
+    }
+
+    /// The end of the character at `at`, or `at` where the line ends.
+    fn next_in_line(&self, at: u64) -> Result<u64, Miss> {
+        let unit = self.doc.read(at, self.encoding.unit())?;
+        match self.encoding.unit_at(&unit, 0) {
+            None | Some(0x0A | 0x0D) => Ok(at),
+            _ => self.layout().after(&self.doc, at),
+        }
+    }
+
+    fn encoded(&self, text: &str) -> Result<Vec<u8>, String> {
+        encoding::encode(self.encoding, text).map_err(|c| {
+            let (code, name) = (u32::from(c), self.encoding.label());
+            format!("{name} has no character {c} (U+{code:04X}); nothing was changed")
+        })
+    }
+
+    /// The bytes that pasting puts into a view.
+    fn pasted(&self, view: View, clip: &Clip) -> Result<Vec<u8>, String> {
+        let text = clip.text.as_deref().unwrap_or_default();
+        match (&clip.bytes, view) {
+            (Some((bytes, from)), _)
+                if view == View::Hex || from.is_none_or(|from| from == self.encoding) =>
+            {
+                Ok(bytes.to_vec())
+            }
+            (_, View::Hex) => crate::hex::parse(text)
+                .ok_or_else(|| "This is no hex; paste it in the text view".into()),
+            // Lines end as they do in the rest of the file.
+            (_, View::Text) => {
+                let lines = text.replace("\r\n", "\n").replace('\r', "\n");
+                self.encoded(&lines.replace('\n', self.line_break))
+            }
+        }
+    }
+
+    fn commit(&mut self, range: Range<u64>, bytes: Vec<u8>, kind: Kind) {
+        let caret = range.start + bytes.len() as u64;
+        let edit = Edit {
+            range,
+            bytes: bytes.into(),
+        };
+        let marks = ((self.place.caret, self.place.anchor), (caret, caret));
+        match self.doc.edit(vec![edit], kind, marks) {
+            Ok(changes) => {
+                self.changed(&changes);
+                (self.place.caret, self.place.anchor) = (caret, caret);
+            }
+            Err(error) => self.note = Some(format!("Nothing was changed: {error}")),
+        }
+    }
+
+    fn changed(&mut self, changes: &[Change]) {
+        self.revision += 1;
+        self.place.goal = None;
+        self.place.half = None;
+        // Rows of the hex view stay where they are; lines move.
+        let top = &mut self.place.top[View::Text as usize];
+        *top = changes.iter().fold(*top, |top, change| change.moved(top));
+        if let Some(index) = &self.index {
+            index.edit(Arc::new(self.doc.snapshot()), changes);
+        }
+        let first = changes.iter().map(|change| change.at).min();
+        let bom = self.encoding.bom();
+        if first.is_some_and(|first| first < bom.len() as u64)
+            && let Ok(head) = self.doc.read(0, bom.len())
+        {
+            self.start = mark(self.encoding, &head);
         }
     }
 
@@ -460,6 +980,13 @@ impl Editor {
 
     fn apply(&mut self, view: View, command: Command) -> Result<(), Miss> {
         let rows = self.sizes[view as usize].rows;
+        if matches!(
+            command,
+            Command::Move(..) | Command::Place(..) | Command::Go(_)
+        ) {
+            self.doc.close_step();
+            self.place.half = None;
+        }
         match command {
             Command::Move(to, extend) => {
                 let page = rows.saturating_sub(1).max(1) as i64;
@@ -496,6 +1023,16 @@ impl Editor {
                 self.reveal_all(true)
             }
             Command::Reveal => self.reveal_all(false),
+            Command::Renew => {
+                for view in View::BOTH {
+                    if self.shows(view) && self.sizes[view as usize].rows > 0 {
+                        let top = self.place.top[view as usize];
+                        self.place.top[view as usize] = self.row_at(view, top)?;
+                        self.settle(view)?;
+                    }
+                }
+                self.reveal_all(false)
+            }
             Command::Scroll(by) => {
                 self.scroll(view, by)?;
                 self.follow(view)
@@ -516,7 +1053,7 @@ impl Editor {
                 let row = self.format.row as u64;
                 Ok(offset.min(self.len().saturating_sub(1)) / row * row)
             }
-            View::Text => self.layout().row_at(&self.pager, offset),
+            View::Text => self.layout().row_at(&self.doc, offset),
         }
     }
 
@@ -534,10 +1071,10 @@ impl Editor {
             View::Text => {
                 let layout = self.layout();
                 if count < 0 {
-                    return layout.back(&self.pager, at, count.unsigned_abs());
+                    return layout.back(&self.doc, at, count.unsigned_abs());
                 }
                 for _ in 0..count {
-                    match layout.next_row(&self.pager, at)? {
+                    match layout.next_row(&self.doc, at)? {
                         Some(next) => at = next,
                         None => break,
                     }
@@ -558,7 +1095,7 @@ impl Editor {
                 if caret < at {
                     break;
                 }
-                let row = layout.row(&self.pager, at)?;
+                let row = layout.row(&self.doc, at)?;
                 if row.has(caret, self.len()) {
                     return Ok(at);
                 }
@@ -576,7 +1113,7 @@ impl Editor {
         match view {
             View::Hex => Ok((self.place.caret - row) as usize),
             View::Text => {
-                let row = self.layout().row(&self.pager, row)?;
+                let row = self.layout().row(&self.doc, row)?;
                 Ok(row.column(row.cell(self.place.caret)))
             }
         }
@@ -593,7 +1130,7 @@ impl Editor {
             self.place.caret = match view {
                 View::Hex => (to + goal as u64).min(self.len()),
                 View::Text => {
-                    let row = self.layout().row(&self.pager, to)?;
+                    let row = self.layout().row(&self.doc, to)?;
                     row.offset(row.cell_at(goal), self.len())
                 }
             };
@@ -610,8 +1147,8 @@ impl Editor {
             (Move::End, _) => len,
             (Move::Left, View::Hex) => caret.saturating_sub(1),
             (Move::Right, View::Hex) => (caret + 1).min(len),
-            (Move::Left, View::Text) => self.layout().before(&self.pager, caret)?,
-            (Move::Right, View::Text) => self.layout().after(&self.pager, caret)?,
+            (Move::Left, View::Text) => self.layout().before(&self.doc, caret)?,
+            (Move::Right, View::Text) => self.layout().after(&self.doc, caret)?,
             (Move::RowStart, _) => self.caret_row(view)?,
             (_, View::Hex) => {
                 let row = self.row_at(view, caret)?;
@@ -619,7 +1156,7 @@ impl Editor {
             }
             (_, View::Text) => {
                 let row = self.caret_row(view)?;
-                let row = self.layout().row(&self.pager, row)?;
+                let row = self.layout().row(&self.doc, row)?;
                 row.offset(row.cells.len(), len)
             }
         })
@@ -735,7 +1272,7 @@ impl Editor {
                 let offsets = (0..count as u64).map(|i| top.saturating_add(i * size));
                 let offsets = offsets.take_while(|&at| at < len || at == 0);
                 let rows = offsets.map(|offset| {
-                    let bytes = self.pager.read(offset, size as usize);
+                    let bytes = self.doc.read(offset, size as usize);
                     if let Err(Miss::Pending(page)) = bytes
                         && !missing.contains(&page)
                     {
@@ -750,7 +1287,7 @@ impl Editor {
                 let layout = self.layout();
                 let mut rows: Vec<Row> = Vec::with_capacity(count);
                 while rows.len() < count {
-                    match layout.row(&self.pager, bottom) {
+                    match layout.row(&self.doc, bottom) {
                         Ok(row) => {
                             let more = row.next > bottom && (row.next < len || row.broke);
                             bottom = row.next;
@@ -771,17 +1308,15 @@ impl Editor {
         };
         let complete = missing.is_empty();
         if complete {
-            let (first, last) = (top / PAGE as u64, bottom / PAGE as u64);
-            let pages = len.div_ceil(PAGE as u64);
-            missing.extend([last + 1, last + 2].iter().filter(|&&page| page < pages));
-            missing.extend(first.checked_sub(1));
+            missing = self.doc.around(top, bottom);
         }
-        self.pager.want(1 + view as usize, missing);
+        self.doc.pager().want(1 + view as usize, missing);
         Frame {
             rows,
             left: self.place.left[view as usize],
             caret: self.place.caret,
             selection: self.selection(),
+            half: self.place.half,
             len,
             complete,
         }
@@ -790,7 +1325,15 @@ impl Editor {
     /// Reads nothing more for this file until it is shown again.
     pub fn hide(&self) {
         for view in View::BOTH {
-            self.pager.want(1 + view as usize, Vec::new());
+            self.doc.pager().want(1 + view as usize, Vec::new());
+        }
+    }
+}
+
+impl Drop for Editor {
+    fn drop(&mut self) {
+        if let Guard::Working(progress, _) = &self.guard {
+            progress.cancel.store(true, Ordering::Relaxed);
         }
     }
 }
@@ -808,6 +1351,7 @@ fn mark(encoding: Encoding, head: &[u8]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pages::PAGE;
     use crate::source::Memory;
     use std::sync::mpsc;
     use std::sync::{Mutex, PoisonError};
@@ -830,7 +1374,8 @@ mod tests {
                 let tell = tell.lock().unwrap_or_else(PoisonError::into_inner);
                 let _ = tell.send(());
             }),
-            background: || {},
+            private: Some(crate::testing::temp_root().join("private")),
+            ..Host::silent()
         };
         let mut start = vec![0; first];
         let read = source.read_at(0, &mut start).unwrap();
@@ -1063,5 +1608,234 @@ mod tests {
         assert_eq!(rig.texts()[0], "naÃ¯ve");
         assert_eq!(rig.editor.caret(), 7);
         rig.until(|editor| editor.line() == Some(2));
+    }
+
+    impl Rig {
+        fn put(&mut self, input: Input) {
+            self.editor.input(self.editor.focus(), input);
+            self.until(|editor| !editor.waiting());
+        }
+
+        fn write(&mut self, text: &str) {
+            for c in text.chars() {
+                self.put(Input::Type(c.to_string().into(), false));
+            }
+        }
+
+        fn digits(&mut self, digits: &[u8]) {
+            for &digit in digits {
+                self.put(Input::Digit(digit));
+            }
+        }
+
+        fn bytes(&self) -> Vec<u8> {
+            let mut out = vec![0; self.editor.len() as usize];
+            self.editor.snapshot().read_at(0, &mut out).unwrap();
+            out
+        }
+
+        fn select(&mut self, from: u64, to: u64) {
+            let view = self.editor.focus();
+            self.go(view, Command::Place(from, false));
+            self.go(view, Command::Place(to, true));
+        }
+    }
+
+    #[test]
+    fn typing_shows_in_both_views_and_is_undone_at_once() {
+        let mut rig = open(b"one\ntwo\n".to_vec(), 99);
+        rig.editor.set_show(Show::Both);
+        rig.editor.set_focus(View::Text);
+        rig.go(View::Text, Command::Place(3, false));
+        rig.write(" é");
+        assert_eq!(rig.bytes(), "one é\ntwo\n".as_bytes());
+        assert_eq!(rig.texts(), ["one é", "two", ""]);
+        match rig.frame(View::Hex).rows {
+            Rows::Hex(rows) => assert_eq!(rows[0].bytes.as_deref(), Ok(&rig.bytes()[..])),
+            Rows::Text(_) => unreachable!(),
+        }
+        rig.put(Input::Enter);
+        assert_eq!(rig.bytes(), "one é\n\ntwo\n".as_bytes());
+        rig.until(|editor| editor.line() == Some(2));
+        rig.put(Input::Undo);
+        assert_eq!(rig.bytes(), b"one\ntwo\n");
+        assert_eq!((rig.editor.caret(), rig.editor.dirty()), (3, false));
+        rig.put(Input::Redo);
+        assert_eq!((rig.editor.caret(), rig.editor.dirty()), (7, true));
+    }
+
+    #[test]
+    fn text_edits_leave_every_other_byte_alone() {
+        let mut rig = open(b"a\xFFb\xC3\r\nc".to_vec(), 99);
+        rig.editor.set_encoding(Encoding::Utf8);
+        rig.go(View::Text, Command::Place(2, false));
+        rig.editor.set_show(Show::One(View::Text));
+        rig.put(Input::Delete);
+        rig.write("x");
+        assert_eq!(rig.bytes(), b"a\xFFx\xC3\r\nc");
+        rig.put(Input::Backspace);
+        rig.put(Input::Backspace);
+        assert_eq!(rig.bytes(), b"a\xC3\r\nc");
+        rig.key(Move::Right);
+        // A CRLF is one character for the user.
+        rig.put(Input::Delete);
+        assert_eq!(rig.bytes(), b"a\xC3c");
+    }
+
+    #[test]
+    fn a_character_that_the_encoding_lacks_changes_nothing() {
+        let mut rig = open(b"abc".to_vec(), 99);
+        rig.editor.set_encoding(Encoding::Windows1252);
+        rig.select(0, 2);
+        rig.write("あ");
+        assert_eq!(rig.bytes(), b"abc");
+        assert!(rig.editor.note().unwrap().contains("U+3042"));
+        assert!(!rig.editor.dirty());
+        rig.write("€");
+        assert_eq!(rig.bytes(), b"\x80c");
+    }
+
+    #[test]
+    fn overwriting_text_stops_at_the_end_of_the_line() {
+        let mut rig = open("aé\nb".as_bytes().to_vec(), 99);
+        rig.editor.toggle_overwrite();
+        rig.write("12345");
+        assert_eq!(rig.bytes(), b"12345\nb");
+    }
+
+    #[test]
+    fn hex_overwrites_whole_bytes_and_keeps_the_length() {
+        let mut rig = open(vec![0; 4], 99);
+        rig.digits(&[0xA]);
+        assert_eq!((rig.bytes(), rig.editor.half()), (vec![0; 4], Some(0xA)));
+        assert!(!rig.editor.dirty());
+        rig.digits(&[0xB, 0xC]);
+        rig.key(Move::Right);
+        assert_eq!(
+            (rig.bytes(), rig.editor.half()),
+            (vec![0xAB, 0, 0, 0], None)
+        );
+        for input in [Input::Delete, Input::Backspace] {
+            rig.put(input);
+            assert_eq!(rig.editor.note(), Some(FIXED));
+        }
+        rig.go(View::Hex, Command::Place(4, false));
+        rig.digits(&[1]);
+        assert_eq!(rig.editor.note(), Some(FIXED));
+        assert_eq!(rig.editor.len(), 4);
+        rig.editor.toggle_overwrite();
+        rig.digits(&[1, 2]);
+        rig.put(Input::Backspace);
+        rig.digits(&[3, 4]);
+        assert_eq!(rig.bytes(), [0xAB, 0, 0, 0, 0x34]);
+    }
+
+    #[test]
+    fn pasting_fits_the_view_and_the_file() {
+        let mut rig = open(b"a\nb\n".to_vec(), 99);
+        let clip = |text: &str| Clip {
+            text: Some(text.into()),
+            bytes: None,
+        };
+        rig.put(Input::Paste(clip("1\r\n2\r")));
+        assert_eq!(rig.bytes(), b"1\n2\na\nb\n");
+        rig.editor.set_show(Show::One(View::Hex));
+        rig.go(View::Hex, Command::Place(0, false));
+        rig.put(Input::Paste(clip("41 42")));
+        assert_eq!(rig.bytes(), b"AB2\na\nb\n");
+        rig.put(Input::Paste(clip("4142zz")));
+        assert!(rig.editor.note().is_some());
+        let raw = Clip {
+            text: None,
+            bytes: Some((vec![7; 9].into(), None)),
+        };
+        rig.put(Input::Paste(raw));
+        assert_eq!(rig.editor.len(), 8);
+        assert!(rig.editor.note().is_some());
+    }
+
+    #[test]
+    fn edits_at_every_edge_of_a_page_are_undone_exactly() {
+        let bytes: Vec<u8> = (0..20 * PAGE).map(|i| (i % 251) as u8).collect();
+        let mut rig = open(bytes.clone(), 10);
+        rig.editor.set_show(Show::One(View::Hex));
+        for page in [1, 7, 12] {
+            for near in [-1, 0, 1] {
+                let at = (page * PAGE as i64 + near) as u64;
+                rig.go(View::Hex, Command::Go(at));
+                rig.digits(&[15, 14]);
+                rig.editor.toggle_overwrite();
+                rig.digits(&[13, 12]);
+                let shown = match rig.frame(View::Hex).rows {
+                    Rows::Hex(rows) => rows,
+                    Rows::Text(_) => unreachable!(),
+                };
+                let now = rig.bytes();
+                assert_eq!(now[at as usize..][..2], [0xFE, 0xDC]);
+                for row in shown {
+                    let start = row.offset as usize;
+                    assert_eq!(row.bytes.unwrap(), now[start..start + 16]);
+                }
+                rig.editor.toggle_overwrite();
+            }
+        }
+        while rig.editor.can_undo() {
+            rig.put(Input::Undo);
+        }
+        assert!(rig.bytes() == bytes);
+        assert!(!rig.editor.dirty());
+    }
+
+    #[test]
+    fn a_huge_file_is_edited_at_both_ends_without_reading_it() {
+        struct Huge(Mutex<u64>);
+        impl Source for Huge {
+            fn len(&self) -> u64 {
+                2 << 40
+            }
+            fn read_at(&self, _: u64, buf: &mut [u8]) -> io::Result<usize> {
+                *self.0.lock().unwrap() += buf.len() as u64;
+                buf.fill(0);
+                Ok(buf.len())
+            }
+        }
+        let huge = Arc::new(Huge(Mutex::new(0)));
+        let mut rig = open_source(huge.clone(), 64);
+        rig.editor.toggle_overwrite();
+        rig.digits(&[1, 1]);
+        rig.editor.toggle_overwrite();
+        rig.go(View::Hex, Command::Go((2 << 40) - 5));
+        rig.digits(&[2, 2]);
+        assert_eq!(rig.editor.len(), (2 << 40) + 1);
+        rig.put(Input::Undo);
+        rig.put(Input::Undo);
+        assert_eq!((rig.editor.len(), rig.editor.dirty()), (2 << 40, false));
+        assert!(*huge.0.lock().unwrap() < 40 * PAGE as u64);
+    }
+
+    #[test]
+    fn the_original_is_protected_before_the_first_edit() {
+        let folder = crate::testing::temp_root().join("protected");
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("a.txt");
+        let old = numbered(30_000);
+        std::fs::write(&path, &old).unwrap();
+        let source = |path| Arc::new(crate::source::FileSource::open(path).unwrap());
+        // Changed after the first edit: what is shown stays the old file.
+        let mut rig = open_source(source(&path), 100);
+        rig.write("x");
+        std::fs::write(&path, vec![b'-'; old.len()]).unwrap();
+        rig.go(View::Text, Command::Move(Move::End, false));
+        assert_eq!(rig.texts().last().map(String::as_str), Some(""));
+        assert_eq!(rig.bytes()[1..], old);
+        rig.put(Input::Undo);
+        assert!(rig.bytes() == old);
+        // Changed before it: the edit is not made, and the user is asked.
+        let mut rig = open_source(source(&path), 100);
+        std::fs::write(&path, &old[..old.len() / 2]).unwrap();
+        rig.write("x");
+        assert_eq!(rig.editor.take_question(), Some(Question::Changed));
+        assert!(!rig.editor.dirty());
+        std::fs::remove_file(&path).unwrap();
     }
 }

@@ -67,6 +67,7 @@ pub struct Announced {
     caret: u64,
     selection: Range<u64>,
     top: u64,
+    revision: u64,
 }
 
 /// Tells screen readers what changed. Call it when that is on screen.
@@ -82,13 +83,14 @@ pub fn announce(hwnd: HWND, state: &State, last: &RefCell<Announced>) {
             caret: editor.caret(),
             selection: editor.selection(),
             top: editor.top(state.view()),
+            revision: editor.revision(),
         }
     };
     let old = last.replace(now.clone());
     let element: IRawElementProviderSimple = Element::new(hwnd).into();
     // SAFETY: tells of an element of this live window; no borrow is held.
     unsafe {
-        if old.top != now.top {
+        if (old.top, old.revision) != (now.top, now.revision) {
             let _ = UiaRaiseAutomationEvent(&element, UIA_Text_TextChangedEventId);
         }
         if (old.caret, &old.selection) != (now.caret, &now.selection) && GetFocus() == hwnd {
@@ -556,6 +558,13 @@ impl ITextRangeProvider_Impl for TextRange_Impl {
     }
 
     fn ExpandToEnclosingUnit(&self, unit: TextUnit) -> Result<()> {
+        let end = self.snap.text.len();
+        let line = unit == TextUnit_Line || unit == TextUnit_Paragraph;
+        if line && self.start() == end && self.snap.lines.last() == Some(&end) {
+            // The last line is empty; the one before it would be wrong.
+            self.end.store(end, Ordering::Relaxed);
+            return Ok(());
+        }
         let limits = self.snap.limits(unit, self.hex);
         let after = limits.partition_point(|&limit| limit <= self.start());
         let first = after.min(limits.len().saturating_sub(1)).saturating_sub(1);

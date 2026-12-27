@@ -7,12 +7,14 @@
 mod app;
 #[cfg(windows)]
 mod chrome;
+mod clipboard;
 #[cfg(windows)]
 mod draw;
 #[cfg(windows)]
 mod file_dialog;
 #[cfg(windows)]
 mod goto;
+mod ime;
 #[cfg(windows)]
 mod menu_bar;
 #[cfg(windows)]

@@ -8,15 +8,20 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::io;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Instant;
 
+use crate::added::Added;
 use crate::metrics;
+use crate::pieces::ADDED;
 use crate::source::Source;
 
 pub const PAGE: usize = 64 * 1024;
+/// Pages from here on are of what was added, see [`crate::pieces`].
+const ADDED_PAGE: u64 = ADDED / PAGE as u64;
 /// Of the cache, in bytes.
 pub const DEFAULT_LIMIT: usize = 128 * 1024 * 1024;
 
@@ -38,6 +43,17 @@ pub trait Bytes {
 
     /// Up to `count` bytes at `start`; fewer only at the end.
     fn read(&self, start: u64, count: usize) -> Result<Vec<u8>, Miss>;
+
+    /// Bytes are read in stretches, each of which is there or fails as one.
+    /// The end of the one that has this offset.
+    fn edge_after(&self, at: u64) -> u64 {
+        ((at / PAGE as u64 + 1) * PAGE as u64).min(self.len())
+    }
+
+    /// And its start.
+    fn edge_before(&self, at: u64) -> u64 {
+        at / PAGE as u64 * PAGE as u64
+    }
 }
 
 /// How the threads of the core reach the frontend.
@@ -47,6 +63,9 @@ pub struct Host {
     pub wake: Arc<dyn Fn() + Send + Sync>,
     /// Runs first on threads whose work is less urgent.
     pub background: fn(),
+    /// Where files that only this program reads are put. Without it, no
+    /// file is copied and all that is added stays in memory.
+    pub private: Option<PathBuf>,
 }
 
 impl fmt::Debug for Host {
@@ -61,6 +80,7 @@ impl Host {
         Self {
             wake: Arc::new(|| {}),
             background: || {},
+            private: None,
         }
     }
 }
@@ -159,14 +179,16 @@ struct Queue {
 
 struct Shared {
     file: u64,
-    source: Arc<dyn Source>,
+    source: Mutex<Arc<dyn Source>>,
+    len: u64,
+    added: Arc<Added>,
     cache: Arc<Cache>,
     queue: Mutex<Queue>,
     work: Condvar,
 }
 
-/// The pages of one file, read by a thread of its own: a server that does
-/// not answer holds up nothing else.
+/// The pages of one file and of what was added to it, read by a thread of
+/// its own: a server that does not answer holds up nothing else.
 pub struct Pager {
     shared: Arc<Shared>,
 }
@@ -181,7 +203,9 @@ impl Pager {
     pub fn new(source: Arc<dyn Source>, cache: Arc<Cache>, host: Host) -> io::Result<Self> {
         let shared = Arc::new(Shared {
             file: cache.files.fetch_add(1, Ordering::Relaxed),
-            source,
+            len: source.len(),
+            source: Mutex::new(source),
+            added: Arc::new(Added::new(host.private.clone())),
             cache,
             queue: Mutex::default(),
             work: Condvar::new(),
@@ -193,8 +217,18 @@ impl Pager {
         Ok(Self { shared })
     }
 
-    pub fn source(&self) -> &Arc<dyn Source> {
-        &self.shared.source
+    pub fn source(&self) -> Arc<dyn Source> {
+        lock(&self.shared.source).clone()
+    }
+
+    pub fn added(&self) -> &Arc<Added> {
+        &self.shared.added
+    }
+
+    /// Reads from somewhere else that has the same bytes.
+    pub fn replace_source(&self, source: Arc<dyn Source>) {
+        *lock(&self.shared.source) = source;
+        lock(&self.shared.queue).failed.clear();
     }
 
     /// Takes over a page that was read already.
@@ -249,11 +283,12 @@ impl Pager {
 
 impl Bytes for Pager {
     fn len(&self) -> u64 {
-        self.shared.source.len()
+        self.shared.len
     }
 
     fn read(&self, start: u64, count: usize) -> Result<Vec<u8>, Miss> {
-        let end = start.saturating_add(count as u64).min(self.len());
+        let limit = if start < ADDED { self.len() } else { u64::MAX };
+        let end = start.saturating_add(count as u64).min(limit);
         let mut out = Vec::with_capacity(end.saturating_sub(start) as usize);
         let mut at = start;
         while at < end {
@@ -276,13 +311,24 @@ impl Drop for Pager {
 }
 
 fn page_len(len: u64, page: u64) -> usize {
+    // Of what was added, only whole pages are read this way.
+    if page >= ADDED_PAGE {
+        return PAGE;
+    }
     let left = len.saturating_sub(page.saturating_mul(PAGE as u64));
     left.min(PAGE as u64) as usize
 }
 
-fn read_page(source: &dyn Source, page: u64) -> Result<Vec<u8>, String> {
-    let mut bytes = vec![0; page_len(source.len(), page)];
-    match source.read_at(page * PAGE as u64, &mut bytes) {
+fn read_page(shared: &Shared, page: u64) -> Result<Vec<u8>, String> {
+    let mut bytes = vec![0; page_len(shared.len, page)];
+    let read = if page >= ADDED_PAGE {
+        let start = (page - ADDED_PAGE) * PAGE as u64;
+        shared.added.read_at(start, &mut bytes)
+    } else {
+        let source = lock(&shared.source).clone();
+        source.read_at(page * PAGE as u64, &mut bytes)
+    };
+    match read {
         Ok(n) if n == bytes.len() => Ok(bytes),
         // Never pass zeros off as content.
         Ok(_) => Err("the file is shorter than it was".into()),
@@ -312,7 +358,7 @@ fn serve(shared: &Shared, host: &Host) {
             continue;
         }
         let started = Instant::now();
-        let result = read_page(&*shared.source, page);
+        let result = read_page(shared, page);
         if metrics::enabled() {
             let ms = started.elapsed().as_secs_f64() * 1000.0;
             let size = shared.cache.size();
@@ -387,7 +433,7 @@ mod tests {
             wake: Arc::new(move || {
                 let _ = lock(&wake).send(());
             }),
-            background: || {},
+            ..Host::silent()
         };
         Rig {
             pager: Pager::new(Arc::new(source), cache, host).unwrap(),

@@ -6,12 +6,12 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use oxied_core::editor::{Command, Editor, Frame, HexRow, Move, Rows, Size, View};
+use oxied_core::editor::{Command, Editor, Frame, HexRow, Input, Move, Rows, Size, View};
 use oxied_core::hex::{self, Format};
 use oxied_core::metrics;
 use oxied_core::pages::Miss;
-use oxied_core::rows::MAX_ROW;
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use oxied_core::rows::{MAX_ROW, Row};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_PIXEL_FORMAT,
 };
@@ -33,28 +33,32 @@ use windows::Win32::Graphics::Imaging::{
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Controls::{SetScrollInfo, SetWindowTheme, ShowScrollBar};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::Ime::{GCS_COMPSTR, GCS_RESULTSTR, ISC_SHOWUICOMPOSITIONWINDOW};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_DOWN,
-    VK_END, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_SHIFT, VK_UP,
+    GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VIRTUAL_KEY, VK_BACK, VK_CONTROL,
+    VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN,
+    VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DBLCLKS, CreateCaret, CreateWindowExW, DefWindowProcW, DestroyCaret, GWLP_USERDATA,
-    GetClientRect, GetCursorPos, GetParent, GetScrollInfo, GetWindowLongPtrW, IDC_IBEAM, KillTimer,
-    LoadCursorW, PostMessageW, RegisterClassExW, SB_BOTTOM, SB_HORZ, SB_LINEDOWN, SB_LINEUP,
-    SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLINFO, SIF_ALL,
-    SIF_DISABLENOSCROLL, SIF_TRACKPOS, SPI_GETWHEELSCROLLLINES, SW_HIDE, SW_INVALIDATE, SW_SHOWNA,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ScrollWindowEx, SendMessageW, SetCaretPos, SetTimer,
-    SetWindowLongPtrW, ShowCaret, ShowWindow, SystemParametersInfoW, WINDOW_EX_STYLE, WM_APP,
-    WM_CAPTURECHANGED, WM_DESTROY, WM_DROPFILES, WM_ERASEBKGND, WM_GETOBJECT, WM_HSCROLL,
-    WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_SIZE, WM_TIMER,
-    WM_VSCROLL, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_HSCROLL, WS_VSCROLL,
+    GetCaretPos, GetClientRect, GetCursorPos, GetParent, GetScrollInfo, GetWindowLongPtrW,
+    IDC_IBEAM, KillTimer, LoadCursorW, PostMessageW, RegisterClassExW, SB_BOTTOM, SB_HORZ,
+    SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP,
+    SB_VERT, SCROLLINFO, SIF_ALL, SIF_DISABLENOSCROLL, SIF_TRACKPOS, SPI_GETWHEELSCROLLLINES,
+    SW_HIDE, SW_INVALIDATE, SW_SHOWNA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ScrollWindowEx,
+    SendMessageW, SetCaretPos, SetTimer, SetWindowLongPtrW, ShowCaret, ShowWindow,
+    SystemParametersInfoW, WINDOW_EX_STYLE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_DESTROY,
+    WM_DROPFILES, WM_ERASEBKGND, WM_GETOBJECT, WM_HSCROLL, WM_IME_COMPOSITION,
+    WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_SIZE, WM_TIMER, WM_VSCROLL, WNDCLASSEXW, WS_CHILD,
+    WS_CLIPSIBLINGS, WS_HSCROLL, WS_VSCROLL,
 };
 use windows::core::{PCWSTR, Result, w};
 
 use crate::draw::{Brushes, Fonts, Line, color};
 use crate::palette::Palette;
-use crate::uia;
+use crate::{ime, uia};
 
 /// Sent to the parent when content is on screen for the first time; wParam is
 /// the number that [`Viewport::show`] gave it.
@@ -165,6 +169,8 @@ struct Strip {
     parts: Vec<Part>,
     /// Where a caret is marked, and how wide; without a width by a line.
     boxes: Vec<(f32, f32)>,
+    /// From where to where a line is below what is being composed.
+    under: Option<(f32, f32)>,
 }
 
 /// Everything that is painted, but for the caret that blinks.
@@ -198,6 +204,10 @@ pub struct State {
     /// The last picture had gaps, or was put off for them.
     missing: Cell<bool>,
     dragging: Cell<bool>,
+    /// What an input method has so far, and the caret in it, in characters.
+    composed: RefCell<(String, usize)>,
+    /// The first half of a character that comes in two messages.
+    high: Cell<Option<u16>>,
     /// Parts of a wheel's notch, down and to the right.
     wheel: Cell<(i32, i32)>,
     announced: RefCell<uia::Announced>,
@@ -265,6 +275,8 @@ impl Viewport {
             painted: Cell::new(None),
             missing: Cell::new(false),
             dragging: Cell::new(false),
+            composed: RefCell::default(),
+            high: Cell::new(None),
             wheel: Cell::new((0, 0)),
             announced: RefCell::default(),
         };
@@ -290,6 +302,9 @@ impl Viewport {
                 None,
             )?;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(Box::new(state)) as isize);
+            if view == View::Hex {
+                ime::switch_off(hwnd);
+            }
             Ok(Self(hwnd))
         }
     }
@@ -580,6 +595,87 @@ impl State {
         }
     }
 
+    fn input(&self, hwnd: HWND, input: Input) {
+        let Some(editor) = self.editor() else { return };
+        let started = Instant::now();
+        let kind = metrics::enabled().then(|| format!("{input:?}"));
+        editor.borrow_mut().input(self.view, input);
+        if self.asked.get().is_none() {
+            self.asked.set(Some(started));
+        }
+        self.tell_change(hwnd);
+        if let Some(kind) = kind {
+            let ms = started.elapsed().as_secs_f64() * 1000.0;
+            metrics::log(format_args!("input {kind} ms={ms:.2}"));
+        }
+    }
+
+    /// Text from the keyboard, one UTF-16 unit at a time.
+    fn character(&self, hwnd: HWND, unit: u16) {
+        let units = match (unit, self.high.take()) {
+            (0xD800..=0xDBFF, _) => {
+                self.high.set(Some(unit));
+                return;
+            }
+            (0xDC00..=0xDFFF, Some(high)) => vec![high, unit],
+            _ => vec![unit],
+        };
+        // Enter, Tab and the like are keys, see `key`.
+        let Some(Ok(c)) = char::decode_utf16(units).next().filter(|c| match c {
+            Ok(c) => !c.is_control(),
+            Err(_) => false,
+        }) else {
+            return;
+        };
+        match self.view {
+            View::Text => self.input(hwnd, Input::Type(c.to_string().into(), false)),
+            View::Hex => {
+                if let Some(digit) = c.to_digit(16) {
+                    self.input(hwnd, Input::Digit(digit as u8));
+                }
+            }
+        }
+    }
+
+    /// Takes what an input method has now, and what the user accepted.
+    fn compose(&self, hwnd: HWND, what: u32) {
+        if what & GCS_RESULTSTR.0 != 0 {
+            let text = ime::text(hwnd, GCS_RESULTSTR);
+            self.composed.replace(Default::default());
+            if !text.is_empty() {
+                self.input(hwnd, Input::Type(text.into(), true));
+            }
+        }
+        if what & GCS_COMPSTR.0 != 0 || what == 0 {
+            let text = ime::text(hwnd, GCS_COMPSTR);
+            let mut units = 0;
+            let before = text.chars().take_while(|c| {
+                units += c.len_utf16();
+                units <= ime::caret(hwnd)
+            });
+            let caret = before.count();
+            self.composed.replace((text, caret));
+        }
+        self.renew(hwnd);
+    }
+
+    /// Ends a composition, because the caret goes somewhere else.
+    fn finish(&self, hwnd: HWND) {
+        let some = !self.composed.borrow().0.is_empty();
+        if some {
+            ime::finish(hwnd);
+        }
+    }
+
+    fn place_candidates(&self, hwnd: HWND) {
+        let row = self.band(hwnd, 0..1);
+        let mut caret = POINT::default();
+        // SAFETY: an out-parameter; the caret is that of this thread.
+        if unsafe { GetCaretPos(&mut caret) }.is_ok() {
+            ime::place(hwnd, caret, row.bottom - row.top);
+        }
+    }
+
     fn sideways(&self, hwnd: HWND, left: impl Fn(usize) -> usize) {
         let Some(editor) = self.editor() else { return };
         let mut editor = editor.borrow_mut();
@@ -597,7 +693,25 @@ impl State {
     /// `true` when the key means something here.
     fn key(&self, hwnd: HWND, key: VIRTUAL_KEY) -> bool {
         let (ctrl, shift) = (pressed(VK_CONTROL), pressed(VK_SHIFT));
+        let input = match key {
+            VK_BACK if !ctrl => Some(Input::Backspace),
+            VK_DELETE if !ctrl && !shift => Some(Input::Delete),
+            VK_RETURN if !ctrl => Some(Input::Enter),
+            VK_TAB if !ctrl && !shift => Some(Input::Type("\t".into(), false)),
+            _ => None,
+        };
+        if let Some(input) = input {
+            self.input(hwnd, input);
+            return true;
+        }
         let to = match key {
+            VK_ESCAPE => {
+                let dropped = self.editor().is_some_and(|e| e.borrow_mut().drop_half());
+                if dropped {
+                    self.tell_change(hwnd);
+                }
+                return dropped;
+            }
             VK_UP | VK_DOWN if ctrl => {
                 let by = if key == VK_UP { -1 } else { 1 };
                 self.command(hwnd, Command::Scroll(by));
@@ -744,6 +858,7 @@ impl State {
 
     fn click(&self, hwnd: HWND, x: i32, y: i32) {
         Viewport(hwnd).focus();
+        self.finish(hwnd);
         let shift = pressed(VK_SHIFT);
         if let Some(offset) = self.offset_at(hwnd, x, y, shift) {
             self.command(hwnd, Command::Place(offset, shift));
@@ -890,12 +1005,40 @@ impl State {
                             }
                             picture.caret = Some((x, picture.strips.len()));
                         }
+                        self.show_composed(hwnd, &mut picture, frame, row, &mut strip, focused);
                         picture.strips.push(strip);
                     }
                 }
             },
         }
         Some(picture)
+    }
+
+    /// Puts what is being composed where it will go.
+    fn show_composed(
+        &self,
+        hwnd: HWND,
+        picture: &mut Picture,
+        frame: &Frame,
+        row: &Row,
+        strip: &mut Strip,
+        focused: bool,
+    ) {
+        let composed = self.composed.borrow();
+        let at = frame.selection.start;
+        if composed.0.is_empty() || !focused || !row.has(at, frame.len) {
+            return;
+        }
+        let cell = row.cell(at);
+        let mut text: String = row.text.chars().take(cell).collect();
+        text += &composed.0;
+        text.extend(row.text.chars().skip(cell));
+        let line = self.line(hwnd, &text, frame.left);
+        let end = cell + composed.0.chars().count();
+        strip.under = Some((line.x(cell), line.x(end)));
+        picture.caret = Some((line.x(cell + composed.1), picture.strips.len()));
+        strip.parts[0].text = text;
+        strip.parts[0].marked = 0..0;
     }
 
     fn hex_strip(
@@ -909,12 +1052,22 @@ impl State {
     ) {
         let columns = hex_columns(frame.len, format);
         let width = self.fonts.width;
-        let (digits, text, count) = match &row.bytes {
+        let (mut digits, text, count) = match &row.bytes {
             Ok(bytes) => (format.digits(bytes), hex::characters(bytes), bytes.len()),
             Err(Miss::Pending(_)) => (String::from(".."), String::new(), 0),
             Err(Miss::Failed(why)) => (format!("[cannot be read: {why}]"), String::new(), 0),
         };
         let offset = format!("{:0width$X}", row.offset, width = columns.digits);
+        // The first digit of a byte that is being typed, in its place.
+        let end = row.offset + format.row as u64;
+        let at = frame.selection.start;
+        if let Some(half) = frame.half
+            && ((row.offset..end).contains(&at) || (last && at == end))
+        {
+            let column = format.column((at - row.offset) as usize);
+            digits = format!("{digits:<width$}", width = column + 2);
+            digits.replace_range(column..column + 2, &format!("{half:X}_"));
+        }
         let byte = |offset: u64| (offset.saturating_sub(row.offset)).min(count as u64) as usize;
         let (from, to) = (byte(frame.selection.start), byte(frame.selection.end));
         let marked = if from < to {
@@ -937,6 +1090,7 @@ impl State {
                 part(columns.text, text, false, marked.1),
             ],
             boxes: Vec::new(),
+            under: None,
         };
         // At the very end the caret stands after the last byte.
         let next = row.offset + format.row as u64;
@@ -1091,6 +1245,9 @@ impl State {
         if self.told.replace(shown) != shown {
             tell(hwnd, WM_APP_PAINTED, shown);
         }
+        if !self.composed.borrow().0.is_empty() {
+            self.place_candidates(hwnd);
+        }
         uia::announce(hwnd, self, &self.announced);
     }
 
@@ -1146,6 +1303,16 @@ impl State {
                 };
                 let at = (MARGIN + part.x, y);
                 line.draw(target, &self.fonts, brushes, ink, at, part.marked.clone());
+            }
+            if let Some((from, to)) = strip.under {
+                let line = D2D_RECT_F {
+                    left: MARGIN + from,
+                    top: y + height - 2.0,
+                    right: MARGIN + to,
+                    bottom: y + height - 1.0,
+                };
+                // SAFETY: as above.
+                unsafe { target.FillRectangle(&line, &brushes.text) };
             }
             for &(x, width) in &strip.boxes {
                 let left = MARGIN + x;
@@ -1236,6 +1403,7 @@ unsafe extern "system" fn window_proc(
                 return LRESULT(0);
             }
             WM_KILLFOCUS => {
+                state.finish(hwnd);
                 state.drop_drag(hwnd);
                 // SAFETY: the caret made in WM_SETFOCUS.
                 let _ = unsafe { DestroyCaret() };
@@ -1243,6 +1411,29 @@ unsafe extern "system" fn window_proc(
                 return LRESULT(0);
             }
             WM_KEYDOWN if state.key(hwnd, VIRTUAL_KEY(low(wparam.0))) => return LRESULT(0),
+            WM_CHAR => {
+                state.character(hwnd, low(wparam.0));
+                return LRESULT(0);
+            }
+            // The view draws the composition, and Windows only the rest.
+            WM_IME_SETCONTEXT => {
+                let shown = lparam.0 & !(ISC_SHOWUICOMPOSITIONWINDOW as isize);
+                // SAFETY: the usual handling, with one thing less to show.
+                return unsafe { DefWindowProcW(hwnd, msg, wparam, LPARAM(shown)) };
+            }
+            WM_IME_STARTCOMPOSITION => {
+                state.place_candidates(hwnd);
+                return LRESULT(0);
+            }
+            WM_IME_COMPOSITION => {
+                state.compose(hwnd, lparam.0 as u32);
+                return LRESULT(0);
+            }
+            WM_IME_ENDCOMPOSITION => {
+                state.composed.replace(Default::default());
+                state.renew(hwnd);
+                return LRESULT(0);
+            }
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 state.click(hwnd, point.0, point.1);
                 return LRESULT(0);

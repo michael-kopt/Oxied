@@ -178,14 +178,24 @@ The program itself waits 7 ms between two pictures; what the display shows was n
 
 ### M2 — Edit bytes with one undo history
 
-- [ ] Implement insert, delete, replace, overwrite and selection anchors. Treat multi-cursor operations as one transaction and apply edits in an order that preserves original offsets.
-- [ ] Make overwrite the initial hex mode. Show INS or OVR prominently. Require an explicit switch for length-changing edits in binary mode. Keep a pending half-byte distinct from a committed byte.
-- [ ] Make text edits encode only the changed range. Preserve untouched bytes, including malformed sequences. Report encoding failures before committing.
-- [ ] Support undo and redo across view changes, plus a saved revision marker. Keep typed runs together and large pasted content disk-backed.
-- [ ] Handle text input in the viewport: dead keys, IME composition shown at the caret, and the candidate window beside it. A composition becomes one undo transaction when it is committed and changes no bytes before that. Report caret and selection changes to UI Automation.
-- [ ] Apply the rules in section 2 for files that other programs change.
+- [x] Implement insert, delete, replace, overwrite and selection anchors. Treat multi-cursor operations as one transaction and apply edits in an order that preserves original offsets.
+  *(Done: `pieces.rs` and `document.rs`. The tree never changes; an edit makes a new one that shares nearly all nodes, so undo and other threads keep a revision at almost no cost. Several edits at once are one step in the core; the window has no multiple cursors yet.)*
+- [x] Make overwrite the initial hex mode. Show INS or OVR prominently. Require an explicit switch for length-changing edits in binary mode. Keep a pending half-byte distinct from a committed byte.
+  *(Done: overwrite mode refuses whatever would change the length. A half byte is shown as `A_` and changes nothing until its second digit.)*
+- [x] Make text edits encode only the changed range. Preserve untouched bytes, including malformed sequences. Report encoding failures before committing.
+  *(Done: `encode` in `encoding.rs`. Typed text and pasted line breaks take the form that the file uses.)*
+- [x] Support undo and redo across view changes, plus a saved revision marker. Keep typed runs together and large pasted content disk-backed.
+  *(Done: `added.rs`. More than 8 MiB of added content goes to a private file. That is written on the thread of the window, so a very large paste stops it for a moment.)*
+- [x] Handle text input in the viewport: dead keys, IME composition shown at the caret, and the candidate window beside it. A composition becomes one undo transaction when it is committed and changes no bytes before that. Report caret and selection changes to UI Automation.
+  *(Done: `ime.rs`, tried with the Korean input method of Windows and with dead keys.)*
+- [x] Apply the rules in section 2 for files that other programs change.
+  *(Done: `source.rs`. A copy up to 64 MiB, a lock above, and a question when another program is writing. Every read from the shared file checks its length and time. The active file is looked at once a second while the window is in front. The limit of 64 MiB cannot be changed yet. Evidence is volume and file ID, length and time; the hashes of sampled blocks come with M3, so a program that changes bytes and puts the old time back is not noticed.)*
 
 **Exit check.** Compare random edit sequences with a simple byte-vector reference on small files. On a large fixture, insert at the start, overwrite near the end, switch views and undo to byte-identical content. Check each boundary around a cache page. Enter Japanese text through an IME and undo it in one step. Change, truncate and replace an open file from another program, before and after the first edit, and confirm that no view, undo or save mixes old and new bytes.
+
+**Measured, 27 December 2026** (same PC and view as in M1): a character typed into the single line of 200 MiB, with both views shown, is painted after 9.3 ms (median) and 11.7 ms (95 %). Scrolling, jumps, start time and memory are as in M1 or better.
+
+**State of the exit check.** Unit tests compare 12,000 random edits, undos and redos with plain bytes, and line numbers after edits with a new count. They edit at both sides of page edges. The suite `edit` inserts at the start of the 2 TiB file, overwrites near its end, changes views and undoes it. The suite `change` has files changed, shortened, replaced and deleted by another program, before and after the first edit. The suite `input` composes Korean text and undoes it in one step. Open: the same with the Japanese input method, which needs a language feature that the virtual machine does not have; and saving, which does not exist before M3.
 
 ### M3 — Make unsaved work durable
 
@@ -194,7 +204,7 @@ The program itself waits 7 ms between two pictures; what the display shows was n
 - [ ] Record all untitled content and only the changes for file-backed documents. Journal numbered transactions with checksums and commit markers. Persist referenced edit data before its commit marker. Periodically checkpoint and compact without removing the last valid recovery point.
 - [ ] Flush pending recovery data before normal exit. If persistence fails, keep the document open and offer Save As. On crash recovery, replay only complete durable records and disclose an incomplete tail. Make the flush interval measurable and configurable.
 - [ ] Use private per-user storage: settings in `%APPDATA%\Oxied\ox.ini`, or beside `ox.exe` for portable use, and recovery data in `%LOCALAPPDATA%\Oxied`. Provide a recovery location, size report, explicit discard and a no-session option for sensitive files. Never silently purge dirty tabs to reclaim space.
-- [ ] Record the file evidence defined in section 2. If the source has changed, been replaced or disappeared, preserve the journal separately. Offer to locate the matching original or export a patch. An edit journal alone cannot reconstruct missing original bytes.
+- [ ] Record the file evidence defined in section 2. M2 has the ID, length and time; add the hashes of sampled blocks. If the source has changed, been replaced or disappeared, preserve the journal separately. Offer to locate the matching original or export a patch. An edit journal alone cannot reconstruct missing original bytes.
 
 | Save action | Implementation | Safety condition |
 |---|---|---|

@@ -2,7 +2,7 @@
 
 A native text and hex editor for files of any size, written in Rust. Windows 11 (x64) first, macOS later.
 
-**Early development.** It shows files of any size as text, as hex or both side by side, and goes to any offset or line at once. It cannot edit, search or save yet. [Oxied-Implementation-Plan.md](Oxied-Implementation-Plan.md) has the goals and the order of work.
+**Early development.** It shows files of any size as text, as hex or both side by side, and goes to any offset or line at once. Bytes and text can be edited with undo, but **not saved yet**: changes are lost when a tab closes, after a question. There is no search yet. [Oxied-Implementation-Plan.md](Oxied-Implementation-Plan.md) has the goals and the order of work.
 
 ## Build
 
@@ -22,7 +22,7 @@ The live suites in `scripts\live` start the program and drive it as a user would
 pwsh -STA -File scripts\live\run-all.ps1     # all on this computer, or -Names open
 .\scripts\live\run-vm.ps1                    # all in a VMware machine, see vm.ps1
 pwsh -STA -File scripts\live\measure.ps1     # start time and memory
-pwsh -File scripts\live\measure-views.ps1    # scrolling and jumping
+pwsh -File scripts\live\measure-views.ps1    # scrolling, jumping and typing
 ```
 
 `OXIED_TIMINGS` names a file that gets one line per measured event. Nothing is sent anywhere.

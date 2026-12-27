@@ -72,7 +72,14 @@ try {
     Start-Sleep -Milliseconds 200
     $times = Get-Times 'visible'; Row 'A random jump, until painted' $times "$($times.Count) jumps"
     $reads = Get-Times 'read'; Row 'One page read' $reads "$($reads.Count) reads"
-    $p.Refresh(); 'Private memory {0:n0} MB' -f ($p.PrivateMemorySize64 / 1MB); [void](Quit)
+    $p.Refresh(); 'Private memory {0:n0} MB' -f ($p.PrivateMemorySize64 / 1MB)
+    # Typing in the middle of the same line, with both views to be kept up to date.
+    [void][W]::PostMessage($main, 0x111, 112, 0); Start-Sleep -Milliseconds 300
+    [void][W]::PostMessage($textView, 0x102, 120, 0); Start-Sleep -Milliseconds 700; Reset-Log
+    foreach ($i in 1..300) { [void][W]::PostMessage($textView, 0x102, 97 + $i % 26, 0); Start-Sleep -Milliseconds 15 }
+    Start-Sleep -Milliseconds 200; $times = Get-Times 'visible'; Row 'A typed character, until painted' $times "$($times.Count) times"
+    $p.Refresh(); 'Private memory {0:n0} MB' -f ($p.PrivateMemorySize64 / 1MB)
+    $p.Kill(); $p.WaitForExit()   # it would ask about the changes
 } finally {
     $env:OXIED_TIMINGS = $null
     if ($p -and -not $p.HasExited) { $p.Kill(); $p.WaitForExit() }
