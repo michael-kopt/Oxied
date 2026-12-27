@@ -1,0 +1,36 @@
+//! Platform-independent core of Oxied.
+//!
+//! This crate owns the document side (sources of bytes) and the editor side
+//! (tabs, rows, theme roles). It must never depend on window handles, UI
+//! callbacks or toolkit types.
+
+#![forbid(unsafe_code)]
+
+pub mod hex;
+pub mod metrics;
+pub mod source;
+pub mod tabs;
+pub mod text;
+pub mod theme;
+
+/// Product name shown in window titles and dialogs.
+pub const APP_NAME: &str = "Oxied";
+
+/// Version of the core, taken from the workspace manifest.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Support for tests that create files.
+#[doc(hidden)]
+pub mod testing {
+    use std::path::PathBuf;
+
+    /// Where tests create files: `OXIED_TEST_DIR` when set (`.cargo/config.toml`
+    /// points it at a test folder), else the system temporary folder.
+    pub fn temp_root() -> PathBuf {
+        let root = std::env::var_os("OXIED_TEST_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        std::fs::create_dir_all(&root).expect("the test folder");
+        root
+    }
+}

@@ -1,0 +1,5 @@
+/target/
+/dist/
+*.pdb
+# Test data, logs and the passwords of the test machine
+/local/

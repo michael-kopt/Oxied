@@ -1,0 +1,44 @@
+OXIED
+
+A text and hex editor for files of any size, for Windows 11 on x64
+processors. This is an early build: it opens files and shows their first
+bytes. It cannot scroll, edit or save yet.
+
+
+START
+
+There is nothing to install. Unpack the ZIP file into a folder of your own,
+for example D:\Tools\Oxied, and start ox.exe, or give it files to open:
+
+    ox.exe notes.txt data.bin
+
+You can also drop files on the window, or choose ox.exe in Explorer under
+"Open with". Administrator rights are not needed. To remove the program,
+delete that folder. It writes no settings yet.
+
+The program is not signed, so Windows does not know who made it. At the first
+start it may say "Windows protected your PC". Check the download first: in
+PowerShell, in the folder with the ZIP file,
+
+    (Get-FileHash .\ox-<version>-windows-x64.zip).Hash
+
+must give the same letters and digits as the .sha256 file published beside it;
+capital or small letters make no difference. If they differ, do not start the
+program and download it again. If they are the same, the file arrived as it
+was published, and "More info" and then "Run anyway" start it.
+
+Where Smart App Control is on (Windows Security > App & browser control),
+Windows can block programs without a signature and offers no "Run anyway".
+On a PC managed by a company its rules can do the same.
+
+SHA256SUMS.txt has the checksums of the single files.
+
+SHORTCUTS.txt lists all keys, RELEASE-NOTES.txt what the program can and
+cannot do.
+
+
+LICENSE
+
+Oxied is free software under the MIT license or the Apache License 2.0, as
+you prefer: LICENSE-MIT.txt, LICENSE-APACHE.txt. It comes without any
+warranty. The THIRD-PARTY files have the licenses of what it is built from.

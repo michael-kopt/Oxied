@@ -1,0 +1,36 @@
+//! Oxied's Win32 frontend. Packaged as `ox.exe`.
+
+// Release builds are GUI applications; debug builds keep a console for logs.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+#[cfg(windows)]
+mod app;
+#[cfg(windows)]
+mod chrome;
+#[cfg(windows)]
+mod file_dialog;
+#[cfg(windows)]
+mod menu_bar;
+#[cfg(windows)]
+mod palette;
+#[cfg(windows)]
+mod timing;
+#[cfg(windows)]
+mod viewport;
+
+#[cfg(windows)]
+fn main() -> std::process::ExitCode {
+    match app::run() {
+        Ok(code) => std::process::ExitCode::from(code),
+        Err(error) => {
+            app::report_fatal(&error);
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("oxied-windows only runs on Windows");
+    std::process::exit(1);
+}

@@ -1,0 +1,3 @@
+# The live suites in the order they run. Each is verify-<name>.ps1 and takes
+# -Exe and -Root.
+$Suites = @('open')

@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.ps1 text eol=crlf
+docs/*.txt text eol=crlf
+*.manifest text eol=crlf
+*.ttf binary
+*.png binary

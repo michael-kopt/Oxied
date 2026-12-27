@@ -1,0 +1,7 @@
+OXIED - KEYS
+
+Ctrl+O              Open files
+Ctrl+W              Close the tab
+Ctrl+Tab            Next tab
+Ctrl+Shift+Tab      Previous tab
+Alt+F4              Exit

@@ -1,0 +1,3 @@
+# Tests create their files under local\tmp, which Git ignores.
+[env]
+OXIED_TEST_DIR = { value = "local\\tmp", relative = true }

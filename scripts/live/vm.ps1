@@ -1,0 +1,22 @@
+# Runs vmrun against the test machine, with a time limit.
+#   . vm.ps1; Vm 20 listSnapshots      Guest 30 listProcessesInGuest
+# What is special to this computer is not in the repository:
+#   local\vm.psd1      @{ VmRun = '...\vmrun.exe'; Vmx = '...\machine.vmx'; Pwsh = '...\pwsh.exe in the machine' }
+#   local\vm-key.xml   the password of the encrypted machine, and
+#   local\vm-guest.xml the test account, both made with
+#                      Get-Credential | Export-Clixml <file>
+#                      which only this Windows account can decrypt.
+$LocalRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\local'))
+$Vm = Import-PowerShellDataFile "$LocalRoot\vm.psd1"
+$VmRun = $Vm.VmRun; $VmFile = $Vm.Vmx
+$VmKey = (Import-Clixml "$LocalRoot\vm-key.xml").GetNetworkCredential().Password
+$VmUser = (Import-Clixml "$LocalRoot\vm-guest.xml").GetNetworkCredential()
+function Invoke-VmRun([int]$Seconds,[string[]]$List) {
+    $i=[Diagnostics.ProcessStartInfo]::new($VmRun); $i.UseShellExecute=$false; $i.RedirectStandardOutput=$true; $i.RedirectStandardError=$true; $i.CreateNoWindow=$true
+    foreach($a in $List){$i.ArgumentList.Add($a)}
+    $q=[Diagnostics.Process]::Start($i); $o=$q.StandardOutput.ReadToEndAsync(); $e=$q.StandardError.ReadToEndAsync()
+    if(-not $q.WaitForExit($Seconds*1000)){ $q.Kill(); $script:VmExit=-1; return "TIMEOUT after $Seconds s" }
+    $script:VmExit=$q.ExitCode; ($o.Result+$e.Result).Trim()
+}
+function Vm([int]$Seconds,[string]$Verb) { Invoke-VmRun $Seconds (@('-T','ws','-vp',$VmKey,$Verb,$VmFile)+$args) }
+function Guest([int]$Seconds,[string]$Verb) { Invoke-VmRun $Seconds (@('-T','ws','-vp',$VmKey,'-gu',$VmUser.UserName,'-gp',$VmUser.Password,$Verb,$VmFile)+$args) }

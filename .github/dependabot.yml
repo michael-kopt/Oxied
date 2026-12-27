@@ -1,0 +1,19 @@
+# Proposes newer versions of the actions the pipelines use and of the Rust
+# packages, once a month. Security fixes come at once.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ['*']
+
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      packages:
+        patterns: ['*']

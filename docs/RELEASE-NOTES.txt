@@ -1,0 +1,9 @@
+OXIED 0.1.0
+
+The first build, for trying the foundation. Not for daily use.
+
+- Opens files from the command line, Explorer, the file dialog and by dropping
+- One tab per file, with its first bytes in hexadecimal and its exact length
+- Light and Dark follow Windows; contrast themes are respected
+
+Not there yet: scrolling, the text view, editing, saving, search and settings.
