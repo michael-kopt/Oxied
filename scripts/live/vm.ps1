@@ -20,3 +20,15 @@ function Invoke-VmRun([int]$Seconds,[string[]]$List) {
 }
 function Vm([int]$Seconds,[string]$Verb) { Invoke-VmRun $Seconds (@('-T','ws','-vp',$VmKey,$Verb,$VmFile)+$args) }
 function Guest([int]$Seconds,[string]$Verb) { Invoke-VmRun $Seconds (@('-T','ws','-vp',$VmKey,'-gu',$VmUser.UserName,'-gp',$VmUser.Password,$Verb,$VmFile)+$args) }
+# Turns the machine on and waits until its desktop is there. Nothing reads what
+# vmrun prints here: VMware's window would keep that open, and the wait endless.
+function Start-TestVm([int]$Seconds = 120) {
+    if ((Invoke-VmRun 20 @('-T','ws','list')) -notmatch [regex]::Escape($VmFile)) {
+        $i=[Diagnostics.ProcessStartInfo]::new($VmRun); $i.UseShellExecute=$true; $i.WindowStyle='Hidden'
+        foreach($a in '-T','ws','-vp',$VmKey,'start',$VmFile,'gui'){$i.ArgumentList.Add($a)}
+        [void][Diagnostics.Process]::Start($i)
+    }
+    $sw=[Diagnostics.Stopwatch]::StartNew()
+    do { Start-Sleep 3; $r = Guest 20 listProcessesInGuest } while (($VmExit -or $r -notmatch 'explorer\.exe') -and $sw.Elapsed.TotalSeconds -lt $Seconds)
+    if ($VmExit -or $r -notmatch 'explorer\.exe') { throw "the machine is not ready after $Seconds s" }
+}

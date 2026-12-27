@@ -114,8 +114,8 @@ Unedited content is read from the original file on demand. A change by another p
 ### M0 — Establish the baseline
 
 - [x] Use Windows 11 x64, stable Rust MSVC, Visual Studio Build Tools and a Windows SDK as the initial development environment. Create the Git repository and a Cargo workspace with `crates/oxied-core` and `crates/oxied-windows`, copy the project files listed in section 2, commit the lockfile and configure Windows CI.
-- [ ] Set up the live test framework and the virtual machine runner with one suite that starts `ox.exe`, opens a file and closes it. Every later milestone adds its suites.
-  *(Done: `common.ps1`, `verify-open.ps1` with 18 checks, `verify-clean.ps1`, `measure.ps1`, `make-fixtures.ps1`. Tabs and status bar are read through `IAccessible`, because the UI Automation client of PowerShell 7 shows nothing inside these controls. **Open:** `run-vm.ps1` is written but has not run; it needs `local\vm.psd1` and the credential files.)*
+- [x] Set up the live test framework and the virtual machine runner with one suite that starts `ox.exe`, opens a file and closes it. Every later milestone adds its suites.
+  *(Done: `common.ps1`, `verify-open.ps1` with 18 checks, `verify-clean.ps1`, `measure.ps1`, `make-fixtures.ps1`. Tabs and status bar are read through `IAccessible`, because the UI Automation client of PowerShell 7 shows nothing inside these controls. `run-vm.ps1` passed in the virtual machine on 27 December 2026, all 18 checks, twice, once after a restart of the machine. `Start-TestVm` in `vm.ps1` turns it on.)*
 - [x] Build a native window with a tab strip, menu, editor viewport and status bar. Support opening paths from Explorer, drag and drop and `ox.exe <path>`. Stage the executable as `ox.exe`.
   *(Done, with the first bytes of the file as hex, read on a worker. A file that cannot be opened says why in its tab. Colors follow Windows. Every start opens a window of its own; passing files to a running window belongs to the session in M3.)*
 - [x] Add timestamps for launch, first visible content, input, paint, cache activity, indexing and save completion. Keep benchmark data local. Generate disposable fixtures with known byte markers. Mark large ones as sparse files explicitly and keep them out of Git.
@@ -140,7 +140,7 @@ cargo build --release --locked -p oxied-windows
 
 Only drawing with the processor meets the targets for launch and memory. A full paint is then too slow for 120 Hz (8.3 ms) in a large window. Decide in M1 with real scrolling: move the unchanged rows and paint only the new ones, or change to the graphics card when scrolling starts.
 
-**State of the exit check.** Met on the development PC: a clean build, files opened as a standard user by command line and by simulated drops, and the live suite. Open: the live suite in the virtual machine, and "Open with" in Explorer by hand.
+**State of the exit check.** Met on the development PC: a clean build, files opened as a standard user by command line and by simulated drops, and the live suite, which also passes in the virtual machine. Open: "Open with" in Explorer by hand.
 
 ### M1 — Read a huge file before indexing it
 
