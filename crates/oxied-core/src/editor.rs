@@ -25,6 +25,13 @@ use crate::recovery::Log;
 use crate::rows::{Layout, Row};
 use crate::source::Folders;
 use crate::source::{How, Progress, Refusal, Source};
+use crate::{find::Finder, ops::Sel};
+
+mod many;
+mod work;
+
+pub use many::{MOST as MOST_SELS, Rect};
+pub use work::Job;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -78,8 +85,21 @@ pub enum Command {
     ScrollTo(u64),
     /// Scrolls to the caret.
     Reveal,
+    /// The same, with some rows above when it was not on screen.
+    Show,
     /// Finds the rows again in all views, and scrolls to the caret.
     Renew,
+    /// Moves a corner of the rectangle; the text view only.
+    Rect(Move),
+    /// Puts a corner of it at a row and a column; with `true` the other
+    /// corner stays.
+    Corner(u64, usize, bool),
+    /// A rectangle from this offset to the caret.
+    RectFrom(u64),
+    /// Selects from this offset to the caret.
+    From(u64),
+    /// Adds a caret at an offset, or takes away the one there.
+    AddCaret(u64),
 }
 
 /// What changes the file.
@@ -142,6 +162,7 @@ impl std::fmt::Debug for Input {
 enum Task {
     View(View, Command),
     Input(View, Input),
+    Job(Job),
 }
 
 /// How a file is looked at: what comes back with it after a restart.
@@ -160,6 +181,11 @@ pub struct Look {
     pub linked: bool,
     pub format: Format,
     pub overwrite: [bool; 2],
+    /// Nobody edits it here.
+    pub locked: bool,
+    /// The place in the list of languages.
+    pub language: usize,
+    pub marks: Vec<u64>,
 }
 
 /// What the user has to decide before the file can be edited.
@@ -216,16 +242,28 @@ pub struct Frame {
     /// Columns that are scrolled out at the left.
     pub left: usize,
     pub caret: u64,
+    /// Columns that the caret is past the end of its line.
+    pub pad: usize,
     pub selection: Range<u64>,
     /// The first digit of a byte that has only that yet.
     pub half: Option<u8>,
     pub len: u64,
+    /// The other selections that reach into these rows.
+    pub more: Vec<Sel>,
+    /// The columns of a rectangle.
+    pub rect: Option<Range<usize>>,
+    /// The caret is at its right side.
+    pub rect_right: bool,
+    /// Matches of what is searched for.
+    pub hits: Vec<Range<u64>>,
+    /// Lines with a bookmark.
+    pub marks: Vec<u64>,
     /// `false` when some of it is still being read.
     pub complete: bool,
 }
 
 /// What commands change, so that one that cannot finish leaves no trace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Place {
     caret: u64,
     anchor: u64,
@@ -234,6 +272,11 @@ struct Place {
     top: [u64; 2],
     left: [usize; 2],
     half: Option<u8>,
+    /// Columns that the caret is past the end of its line.
+    pad: usize,
+    /// The other selections, in order.
+    more: Arc<[Sel]>,
+    rect: Option<Rect>,
 }
 
 const QUEUE: usize = 64;
@@ -265,6 +308,20 @@ pub struct Editor {
     show: Show,
     focus: View,
     sizes: [Size; 2],
+    tab: usize,
+    spaces: bool,
+    language: usize,
+    locked: bool,
+    /// The starts of lines with a bookmark, in order.
+    marks: Vec<u64>,
+    /// Where a selection was begun, and whether as a rectangle.
+    begun: Option<(u64, bool)>,
+    /// The selections before each that was added.
+    past: Vec<Vec<Sel>>,
+    scope: Option<Range<u64>>,
+    marked: Option<Arc<Finder>>,
+    work: Option<work::Work>,
+    changes: u64,
     place: Place,
     queue: VecDeque<Task>,
     line: Option<u64>,
@@ -338,6 +395,17 @@ impl Editor {
             format: Format::default(),
             show: Show::One(view),
             focus: view,
+            tab: crate::rows::TAB,
+            spaces: false,
+            language: 0,
+            locked: false,
+            marks: Vec::new(),
+            begun: None,
+            past: Vec::new(),
+            scope: None,
+            marked: None,
+            work: None,
+            changes: 0,
             sizes: [Size::default(); 2],
             place: Place {
                 caret: 0,
@@ -346,6 +414,9 @@ impl Editor {
                 top: [0, start],
                 left: [0; 2],
                 half: None,
+                pad: 0,
+                more: Arc::default(),
+                rect: None,
             },
             queue: VecDeque::new(),
             line: None,
@@ -423,6 +494,7 @@ impl Editor {
             View::Text => self.start,
         };
         self.doc.close_step();
+        self.drop_many();
         self.place.half = None;
         self.place.goal = None;
         (self.place.anchor, self.place.caret) = (first, self.len());
@@ -523,12 +595,17 @@ impl Editor {
             linked: self.linked,
             format: self.format,
             overwrite: self.overwrite,
+            locked: self.locked,
+            language: self.language,
+            marks: self.marks.clone(),
         }
     }
 
     /// Shows this file as another was shown, of which it is a newer state.
     pub fn show_like(&mut self, other: &Editor) {
         self.sizes = other.sizes;
+        (self.tab, self.spaces) = (other.tab, other.spaces);
+        self.marked = other.marked.clone();
         self.set_look(&other.look());
     }
 
@@ -537,6 +614,7 @@ impl Editor {
         (self.format, self.show) = (other.format, other.show);
         self.focus = other.focus;
         self.overwrite = other.overwrite;
+        (self.locked, self.language) = (other.locked, other.language);
         self.set_encoding(other.encoding);
         self.unsure = other.unsure;
         let len = self.len();
@@ -547,7 +625,14 @@ impl Editor {
             left: other.left,
             goal: None,
             half: None,
+            pad: 0,
+            more: Arc::default(),
+            rect: None,
         };
+        self.marks = other.marks.clone();
+        self.marks.retain(|&at| at <= len);
+        self.past.clear();
+        (self.begun, self.scope) = (None, None);
         self.count_lines();
         self.reveal_soon();
     }
@@ -692,6 +777,7 @@ impl Editor {
 
     pub fn set_wrap(&mut self, wrap: bool) {
         self.keep = self.keep || self.caret_shown();
+        self.place.rect = None;
         self.wrap = wrap;
         self.place.left[View::Text as usize] = 0;
         self.realign();
@@ -786,26 +872,43 @@ impl Editor {
     pub fn command(&mut self, view: View, command: Command) {
         self.note = None;
         self.line = None;
-        self.enqueue(view, command);
+        if self.work.is_some() && matches!(command, Command::Scroll(_) | Command::ScrollTo(_)) {
+            // Looking around goes on while a thread works.
+            self.queue.push_front(Task::View(view, command));
+        } else {
+            self.enqueue(view, command);
+        }
         self.run();
+    }
+
+    /// Why nothing can be changed now.
+    fn refusal(&self) -> Option<&'static str> {
+        match self.guard {
+            _ if self.locked => Some("This tab is locked; Edit > Read-Only unlocks it"),
+            Guard::Refused => Some("This file is open for reading only"),
+            Guard::Patched => Some(PATCHED),
+            Guard::Working(_, true) => Some("The file can be edited when it is copied"),
+            _ if self.queue.len() >= INPUTS => Some("Not typed: the file does not answer"),
+            _ => None,
+        }
     }
 
     /// Changes the file, as soon as what that needs is there.
     pub fn input(&mut self, view: View, input: Input) {
         self.line = None;
-        let why = match self.guard {
-            Guard::Refused => "This file is open for reading only",
-            Guard::Patched => PATCHED,
-            Guard::Working(_, true) => "The file can be edited when it is copied",
-            _ if self.queue.len() >= INPUTS => "Not typed: the file does not answer",
-            _ => {
+        // A locked tab is saved as it is.
+        if self.locked && input == Input::EndLine {
+            return;
+        }
+        self.note = match self.refusal() {
+            Some(why) => Some(why.into()),
+            None => {
                 self.note = None;
                 self.queue.push_back(Task::Input(view, input));
                 self.run();
                 return;
             }
         };
-        self.note = Some(why.into());
     }
 
     pub fn jump(&mut self, jump: Jump) {
@@ -843,17 +946,24 @@ impl Editor {
     /// Goes on with what was waited for. Call it when the host was woken.
     /// `true` when something changed that the views show.
     pub fn wake(&mut self) -> bool {
-        let before = (self.place, self.queue.len(), self.revision);
+        let before = (self.place.clone(), self.queue.len(), self.revision);
+        let ready = self.ready();
         let secured = self.take_secured();
         self.show_line();
         self.run();
-        secured || before != (self.place, self.queue.len(), self.revision)
+        let after = (self.place.clone(), self.queue.len(), self.revision);
+        secured || before != after || ready != self.ready()
     }
 
     /// Whether something was typed that is not in the content yet.
     pub fn typing(&self) -> bool {
         let mut tasks = self.queue.iter();
-        tasks.any(|task| matches!(task, Task::Input(..))) && !matches!(self.guard, Guard::Patched)
+        let edits = |task: &Task| match task {
+            Task::Input(..) => true,
+            Task::Job(job) => matches!(job, Job::Op(..)),
+            Task::View(..) => false,
+        };
+        tasks.any(edits) && !matches!(self.guard, Guard::Patched)
     }
 
     /// Whether commands wait for bytes.
@@ -863,8 +973,14 @@ impl Editor {
 
     fn run(&mut self) {
         while let Some(task) = self.queue.front().cloned() {
-            let before = self.place;
+            let before = self.place.clone();
             let result = match task {
+                Task::Job(job) => {
+                    if matches!(job, Job::Op(..)) && !self.guarded() || !self.work_on(&job) {
+                        return;
+                    }
+                    continue;
+                }
                 Task::View(view, command) => self.apply(view, command).map(|()| false),
                 Task::Input(_, Input::Undo) if !self.can_undo() => Ok(false),
                 Task::Input(_, Input::Redo) if !self.can_redo() => Ok(false),
@@ -920,7 +1036,11 @@ impl Editor {
     }
 
     fn drop_inputs(&mut self) {
-        self.queue.retain(|task| matches!(task, Task::View(..)));
+        self.queue.retain(|task| match task {
+            Task::View(..) => true,
+            Task::Input(..) => false,
+            Task::Job(job) => !matches!(job, Job::Op(..)),
+        });
     }
 
     fn secure(&mut self, how: How) {
@@ -991,6 +1111,24 @@ impl Editor {
         let selected = self.selection();
         let caret = self.place.caret;
         let layout = self.layout();
+        if (self.many() || self.place.pad > 0)
+            && matches!(
+                input,
+                Input::Type(..)
+                    | Input::Digit(_)
+                    | Input::Enter
+                    | Input::Backspace
+                    | Input::Delete
+                    | Input::Erase
+                    | Input::Paste(_)
+            )
+        {
+            if hex {
+                self.note = Some("Several selections are edited in the text view".into());
+                return Ok(false);
+            }
+            return self.input_many(input);
+        }
         let refuse = |editor: &mut Self, why: &str| {
             editor.note = Some(why.into());
             Ok(false)
@@ -1106,6 +1244,8 @@ impl Editor {
             Input::Undo | Input::Redo => {
                 let [back, on] = self.doc.readings();
                 let reading = if *input == Input::Undo { back } else { on };
+                let [back, on] = self.doc.sels();
+                let sels = if *input == Input::Undo { back } else { on };
                 let done = match input {
                     Input::Undo => self.doc.undo(),
                     _ => self.doc.redo(),
@@ -1117,7 +1257,11 @@ impl Editor {
                 if let Some(reading) = reading {
                     self.read_as(reading);
                 }
+                self.drop_many();
                 (self.place.caret, self.place.anchor) = (caret, anchor);
+                if let Some(sels) = sels {
+                    self.set_sels(sels.to_vec());
+                }
                 Ok(true)
             }
         }
@@ -1147,6 +1291,7 @@ impl Editor {
         self.index = None;
         self.changed(&changes);
         self.read_as(reading);
+        self.drop_many();
         (self.place.caret, self.place.anchor) = marks.1;
         self.place.top[View::Text as usize] = top;
         true
@@ -1207,11 +1352,48 @@ impl Editor {
         self.revision += 1;
         self.place.goal = None;
         self.place.half = None;
+        self.past.clear();
         // Rows of the hex view stay where they are; lines move.
         let top = &mut self.place.top[View::Text as usize];
         *top = changes.iter().fold(*top, |top, change| change.moved(top));
+        let moved = |at: u64| changes.iter().fold(at, |at, change| change.moved(at));
+        for at in &mut self.marks {
+            *at = moved(*at);
+        }
+        self.marks.dedup();
+        self.begun = self.begun.map(|(at, rect)| (moved(at), rect));
+        // What is put in at its end belongs to it.
+        let inside = |scope: Range<u64>| {
+            let end = changes.iter().fold(scope.end, |end, change| {
+                if change.at + change.removed == end {
+                    change.at + change.inserted
+                } else {
+                    change.moved(end)
+                }
+            });
+            moved(scope.start)..end
+        };
+        self.scope = self.scope.take().map(inside);
         if let Some(index) = &self.index {
-            index.edit(Arc::new(self.doc.snapshot()), changes);
+            let source = Arc::new(self.doc.snapshot());
+            match changes {
+                // So many are rather counted anew than looked up.
+                [.., first] if changes.len() > 1000 => {
+                    let old = changes.iter().map(|c| c.inserted as i64 - c.removed as i64);
+                    let by: i64 = old.sum();
+                    let end = changes.iter().map(|c| c.at + c.removed).max();
+                    let removed = end.unwrap_or(0).max(first.at) - first.at;
+                    index.edit(
+                        source,
+                        &[Change {
+                            at: first.at,
+                            removed,
+                            inserted: removed.saturating_add_signed(by),
+                        }],
+                    );
+                }
+                _ => index.edit(source, changes),
+            }
         }
         let first = changes.iter().map(|change| change.at).min();
         let bom = self.encoding.bom();
@@ -1227,6 +1409,7 @@ impl Editor {
             encoding: self.encoding,
             start: self.start,
             wrap: self.wrap.then_some(self.sizes[View::Text as usize].columns),
+            tab: self.tab,
         }
     }
 
@@ -1238,8 +1421,74 @@ impl Editor {
         ) {
             self.doc.close_step();
             self.place.half = None;
+            self.past.clear();
+            let all = matches!(
+                command,
+                Command::Move(
+                    Move::Left
+                        | Move::Right
+                        | Move::Up
+                        | Move::Down
+                        | Move::RowStart
+                        | Move::RowEnd,
+                    _
+                )
+            );
+            if view == View::Text && self.many() && all {
+                let Command::Move(to, extend) = command else {
+                    return Ok(());
+                };
+                self.move_all(view, to, extend)?;
+                return self.reveal_all(false);
+            }
+            self.drop_many();
         }
         match command {
+            Command::Rect(to) => {
+                self.doc.close_step();
+                self.past.clear();
+                self.move_rect(to)?;
+                self.reveal_all(false)
+            }
+            Command::RectFrom(begin) => {
+                self.past.clear();
+                self.rect_from(begin)?;
+                self.reveal_all(false)
+            }
+            Command::Corner(row, column, stays) => {
+                self.doc.close_step();
+                self.past.clear();
+                let to = (
+                    self.row_at(View::Text, row)?,
+                    column.min(crate::rows::MAX_ROW),
+                );
+                let from = match self.place.rect {
+                    Some(rect) if stays => rect.from,
+                    _ => to,
+                };
+                self.set_rect(Rect { from, to })?;
+                self.reveal_all(false)
+            }
+            Command::AddCaret(offset) => {
+                self.doc.close_step();
+                let mut sels = self.sels();
+                let on = |sel: &Sel| {
+                    let range = sel.range();
+                    range.contains(&offset) || range.start == offset
+                };
+                if sels.len() > 1 && sels.iter().any(on) {
+                    sels.retain(|sel| !on(sel));
+                } else if sels.len() < MOST_SELS {
+                    sels.push(Sel::at(offset.min(self.len())));
+                }
+                self.set_sels(sels);
+                self.reveal_all(false)
+            }
+            Command::Show => self.reveal_all(true),
+            Command::From(offset) => {
+                self.place.anchor = offset;
+                Ok(())
+            }
             Command::Move(to, extend) => {
                 let page = rows.saturating_sub(1).max(1) as i64;
                 match to {
@@ -1340,7 +1589,7 @@ impl Editor {
     /// They differ in a line so long that its rows start anywhere.
     fn caret_row(&self, view: View) -> Result<u64, Miss> {
         let caret = self.place.caret;
-        if view == View::Text {
+        if view == View::Text && self.place.more.is_empty() {
             let layout = self.layout();
             let mut at = self.place.top[view as usize];
             for _ in 0..=self.sizes[view as usize].rows {
@@ -1563,10 +1812,24 @@ impl Editor {
             missing = self.doc.around(top, bottom);
         }
         self.doc.pager().want(1 + view as usize, missing);
+        let seen = |range: &Range<u64>| range.end >= top && range.start <= bottom;
+        let more = self.place.more.iter().filter(|sel| seen(&sel.range()));
+        let marks = self.marks.iter().filter(|&&at| at >= top && at <= bottom);
+        let text = view == View::Text;
         Frame {
             rows,
+            more: more.copied().collect(),
+            rect_right: self.place.rect.is_some_and(|rect| rect.to.1 >= rect.from.1),
+            rect: self.place.rect.filter(|_| text).map(Rect::columns),
+            hits: if text {
+                self.hits(top, bottom)
+            } else {
+                Vec::new()
+            },
+            marks: marks.copied().collect(),
             left: self.place.left[view as usize],
             caret: self.place.caret,
+            pad: if text { self.place.pad } else { 0 },
             selection: self.selection(),
             half: self.place.half,
             len,
@@ -1587,6 +1850,9 @@ impl Drop for Editor {
         if let Guard::Working(progress, _) = &self.guard {
             progress.cancel.store(true, Ordering::Relaxed);
         }
+        if let Some(work) = &self.work {
+            work.cancel();
+        }
     }
 }
 
@@ -1603,6 +1869,7 @@ fn mark(encoding: Encoding, head: &[u8]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ops::Op;
     use crate::pages::PAGE;
     use crate::source::Memory;
     use std::sync::mpsc;
@@ -2269,5 +2536,195 @@ mod tests {
             assert_eq!(caret % 2, 1, "{at}");
             assert!(caret.abs_diff(at) <= 1, "{at}");
         }
+    }
+
+    fn op(rig: &mut Rig, op: Op) {
+        rig.editor.start(Job::Op(Arc::new(op), false));
+        rig.until(|editor| !editor.waiting());
+    }
+
+    fn job(rig: &mut Rig, job: Job) {
+        rig.editor.start(job);
+        rig.until(|editor| !editor.waiting());
+    }
+
+    fn finder(text: &str) -> Arc<Finder> {
+        let query = crate::find::Query {
+            text: text.into(),
+            case: true,
+            ..Default::default()
+        };
+        Arc::new(Finder::new(&query).unwrap())
+    }
+
+    #[test]
+    fn a_rectangle_takes_numbers_and_gives_them_back() {
+        let bytes = b"one two\na\n\nfour five\nx".to_vec();
+        let mut rig = open(bytes.clone(), 99);
+        rig.go(View::Text, Command::Place(4, false));
+        for _ in 0..3 {
+            rig.go(View::Text, Command::Rect(Move::Down));
+        }
+        assert_eq!(rig.editor.sels().len(), 4);
+        assert_eq!(rig.editor.rect().unwrap().columns(), 4..4);
+        let fill = crate::ops::Fill::Number {
+            start: 9,
+            step: 1,
+            base: 10,
+            digits: 2,
+            zeros: true,
+        };
+        op(&mut rig, Op::Fill(fill));
+        assert_eq!(rig.bytes(), b"one 09two\na   10\n    11\nfour12 five\nx");
+        rig.put(Input::Undo);
+        assert_eq!(rig.bytes(), bytes);
+        assert_eq!(rig.editor.sels().len(), 4);
+        rig.put(Input::Redo);
+        assert_eq!(rig.editor.sels().len(), 4);
+    }
+
+    #[test]
+    fn a_rectangle_is_replaced_by_what_is_typed() {
+        let mut rig = open(b"abcd\na\nabcd\n".to_vec(), 99);
+        rig.go(View::Text, Command::Corner(0, 1, false));
+        rig.go(View::Text, Command::Corner(7, 3, true));
+        let ranges: Vec<_> = rig.editor.sels().into_iter().map(Sel::range).collect();
+        assert_eq!(ranges, [1..3, 6..6, 8..10]);
+        rig.put(Input::Type("-".into(), false));
+        rig.put(Input::Type("+".into(), false));
+        assert_eq!(rig.bytes(), b"a-+d\na-+\na-+d\n");
+        rig.put(Input::Backspace);
+        assert_eq!(rig.bytes(), b"a-d\na-\na-d\n");
+        rig.put(Input::Undo);
+        // Both keys are one step.
+        rig.put(Input::Undo);
+        assert_eq!(rig.bytes(), b"abcd\na\nabcd\n");
+        assert_eq!(rig.editor.sels().len(), 3);
+        // A line for each.
+        let clip = Clip {
+            text: Some("1\r\n2\r\n3\r\n".into()),
+            bytes: None,
+        };
+        rig.put(Input::Paste(clip));
+        assert_eq!(rig.bytes(), b"a1d\na2\na3d\n");
+        rig.go(View::Text, Command::Move(Move::RowEnd, false));
+        rig.put(Input::Enter);
+        assert_eq!(rig.bytes(), b"a1d\n\na2\n\na3d\n\n");
+    }
+
+    #[test]
+    fn matches_are_added_one_by_one_and_edited_together() {
+        let mut rig = open(b"ab x ab y ab z ab".to_vec(), 99);
+        rig.go(View::Text, Command::Place(0, false));
+        rig.go(View::Text, Command::Place(2, true));
+        let ab = finder("ab");
+        let add = |skip| Job::Add {
+            finder: ab.clone(),
+            skip,
+        };
+        let starts = |rig: &Rig| -> Vec<u64> {
+            let sels = rig.editor.sels().into_iter();
+            sels.map(|sel| sel.range().start).collect()
+        };
+        job(&mut rig, add(false));
+        job(&mut rig, add(false));
+        assert_eq!(starts(&rig), [0, 5, 10]);
+        // Not that one, but the next.
+        job(&mut rig, add(true));
+        assert_eq!(starts(&rig), [0, 5, 15]);
+        assert!(rig.editor.undo_sel());
+        assert!(rig.editor.undo_sel());
+        assert_eq!(starts(&rig), [0, 5]);
+        rig.put(Input::Type("Q".into(), false));
+        assert_eq!(rig.bytes(), b"Q x Q y ab z ab");
+        rig.put(Input::Undo);
+        assert_eq!(rig.bytes(), b"ab x ab y ab z ab");
+        assert!(!rig.editor.undo_sel());
+        job(&mut rig, Job::Every(ab.clone()));
+        assert_eq!(rig.editor.sels().len(), 4);
+        job(&mut rig, add(false));
+        assert_eq!(rig.editor.note(), Some("There is no other match"));
+    }
+
+    #[test]
+    fn a_match_across_two_pages_is_found_in_both_directions() {
+        let mut bytes = vec![b'.'; 3 * PAGE];
+        bytes[PAGE - 3..PAGE + 3].copy_from_slice(b"needle");
+        let mut rig = open(bytes, PAGE);
+        rig.editor.set_show(Show::One(View::Text));
+        let needle = finder("needle");
+        let hit = PAGE as u64 - 3..PAGE as u64 + 3;
+        for back in [false, true, true, false] {
+            let finder = needle.clone();
+            job(&mut rig, Job::Find { finder, back });
+            assert_eq!(rig.editor.selection(), hit);
+        }
+        assert_eq!(rig.editor.note(), Some("Went on at the start"));
+        rig.editor.set_marked(Some(needle.clone()));
+        assert_eq!(rig.frame(View::Text).hits, [hit]);
+        rig.editor.set_scope(Some(0..9));
+        let finder = finder("needle");
+        job(
+            &mut rig,
+            Job::Find {
+                finder,
+                back: false,
+            },
+        );
+        assert_eq!(rig.editor.note(), Some("In the selection: no match"));
+    }
+
+    #[test]
+    fn typing_waits_for_a_job_and_a_question() {
+        let mut rig = open(b"a a a".to_vec(), 99);
+        let replace = Op::Replace {
+            finder: finder("a"),
+            with: crate::find::Template::Plain("bc".into()),
+            selected: false,
+            one: false,
+        };
+        rig.go(View::Text, Command::Move(Move::End, false));
+        rig.editor.start(Job::Op(Arc::new(replace), true));
+        rig.editor.input(View::Text, Input::Type("!".into(), false));
+        rig.until(|editor| editor.ready().is_some());
+        assert_eq!((rig.editor.ready(), rig.editor.typing()), (Some(3), true));
+        assert_eq!(rig.bytes(), b"a a a");
+        rig.editor.answer(true);
+        rig.until(|editor| !editor.waiting());
+        assert_eq!(rig.bytes(), b"bc bc bc!");
+        assert_eq!(rig.editor.take_changes(), 3);
+    }
+
+    #[test]
+    fn a_locked_tab_is_not_edited_and_bookmarks_move_with_the_text() {
+        let mut rig = open(numbered(9), 99);
+        rig.go(View::Text, Command::Place(9, false));
+        rig.editor.toggle_mark();
+        assert_eq!(rig.editor.marks(), [7]);
+        rig.go(View::Text, Command::Place(0, false));
+        rig.put(Input::Type("ab".into(), false));
+        assert_eq!(rig.editor.marks(), [9]);
+        rig.editor.next_mark(false);
+        rig.until(|editor| !editor.waiting());
+        assert_eq!(rig.editor.caret(), 9);
+        rig.editor.set_locked(true);
+        let before = rig.bytes();
+        for input in [Input::Enter, Input::Undo, Input::Erase] {
+            rig.editor.input(View::Text, input);
+        }
+        op(&mut rig, Op::DeleteLines);
+        assert_eq!(rig.bytes(), before);
+        assert!(rig.editor.note().unwrap().contains("locked"));
+    }
+
+    #[test]
+    fn words_near_the_caret_complete_what_is_typed() {
+        let mut rig = open("wort wörtlich Wort w worker wor".into(), 99);
+        rig.go(View::Text, Command::Move(Move::End, false));
+        let (prefix, words) = rig.editor.completions();
+        assert_eq!(
+            (prefix.as_str(), words),
+            ("wor", vec!["worker".into(), "wort".into()])
+        );
     }
 }

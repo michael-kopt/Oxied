@@ -15,7 +15,37 @@ Ctrl+Y              Redo, also Ctrl+Shift+Z
 Ctrl+X, C, V        Cut, copy, paste; also Shift+Del, Ctrl+Ins, Shift+Ins
 Ctrl+A              Select all
 Insert              Overwrite or insert
-Esc                 Drop the first digit of a byte
+Esc                 Drop the first digit of a byte, stop a long command, or
+                    leave one of several selections
+Ctrl+Shift+B        Begin or end a selection
+Alt+Shift+B         Begin or end a rectangle
+Alt+Shift+arrows    Select a rectangle; also Alt and the mouse
+Alt+C               Column editor
+Ctrl+click          One more caret
+
+Tab, Shift+Tab      Indent, outdent lines that are selected
+Ctrl+D              Duplicate the line
+Ctrl+Shift+L        Delete the line
+Ctrl+Shift+Up, Down Move the line
+Ctrl+J, Ctrl+I      Join lines, split them
+Ctrl+Alt+Enter      Empty line above; with Shift below
+Ctrl+Shift+U        UPPERCASE
+Ctrl+U              lowercase
+Alt+U               Title Case
+Ctrl+Alt+U          Sentence case
+Ctrl+Q              Comment or uncomment the line
+Ctrl+K              Comment; with Shift uncomment
+Ctrl+Shift+Q        Block comment
+Ctrl+Enter          Complete the word
+Ctrl+Shift+V        Paste as plain text
+
+Ctrl+F              Find
+Ctrl+H              Replace
+F3, Shift+F3        Next match, previous one
+Ctrl+F3             Next place of the selected word; with Shift the previous
+F4                  List of results
+Ctrl+F2             Set or remove a bookmark
+F2, Shift+F2        Next bookmark, previous one
 
 Ctrl+G              Go to an offset or a line
 F6                  Other side of the split view
@@ -31,3 +61,6 @@ Ctrl+Home, Ctrl+End Start and end of the file
 Shift with these    Select
 Ctrl+Up, Ctrl+Down  Scroll, but leave the caret
 Wheel               Scroll; with Shift sideways
+
+Settings > Edit Settings and Shortcuts changes the keys with Ctrl or Alt and the
+function keys.

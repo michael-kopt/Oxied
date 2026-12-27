@@ -21,6 +21,12 @@ pub struct Settings {
     pub final_newline: bool,
     /// The code page that ANSI means, if that was chosen.
     pub ansi: Option<u32>,
+    /// Columns between tab stops.
+    pub tab: usize,
+    /// Lines are indented with spaces.
+    pub tab_spaces: bool,
+    /// What is copied is remembered until the program ends.
+    pub history: bool,
     text: String,
 }
 
@@ -36,6 +42,12 @@ copy_limit_mb=64
 auto_reload=0
 # Add a line break at the end when a text without one is saved
 final_newline=0
+# Columns between tab stops (2, 4 or 8)
+tab=4
+# Indent with spaces instead of tabs
+tab_spaces=0
+# Remember what was copied until Oxied ends
+clipboard_history=1
 ";
 
 impl Default for Settings {
@@ -59,6 +71,12 @@ impl Settings {
             auto_reload: find("auto_reload") == Some(1),
             final_newline: find("final_newline") == Some(1),
             ansi: find("ansi").and_then(|page| page.try_into().ok()),
+            tab: find("tab")
+                .and_then(|tab| usize::try_from(tab).ok())
+                .filter(|tab| crate::rows::TABS.contains(tab))
+                .unwrap_or(crate::rows::TAB),
+            tab_spaces: find("tab_spaces") == Some(1),
+            history: find("clipboard_history") != Some(0),
             text: text.to_owned(),
         }
     }
@@ -68,6 +86,20 @@ impl Settings {
         match fs::read_to_string(path) {
             Ok(text) => Self::parse(&text),
             Err(_) => Self::default(),
+        }
+    }
+
+    /// What a line says that has this key.
+    pub fn find(&self, key: &str) -> Option<&str> {
+        let mut lines = self.text.lines().filter_map(|line| line.split_once('='));
+        let found = lines.find(|(k, _)| k.trim() == key);
+        found.map(|(_, value)| value.trim())
+    }
+
+    /// Adds lines at the end, unless one is there that has this in it.
+    pub fn append_once(&mut self, sign: &str, lines: &str) {
+        if !self.text.contains(sign) {
+            self.text += lines;
         }
     }
 
@@ -88,6 +120,9 @@ impl Settings {
         self.set("session", u64::from(self.session));
         self.set("auto_reload", u64::from(self.auto_reload));
         self.set("final_newline", u64::from(self.final_newline));
+        self.set("tab", self.tab as u64);
+        self.set("tab_spaces", u64::from(self.tab_spaces));
+        self.set("clipboard_history", u64::from(self.history));
         if let Some(page) = self.ansi {
             self.set("ansi", page.into());
         }
@@ -125,9 +160,16 @@ mod tests {
         let text = fs::read_to_string(&path).unwrap();
         assert_eq!(
             text,
-            "# mine\nsession=0\ncopy_limit_mb=1\nfuture=x\nauto_reload=1\nfinal_newline=0\n"
+            "# mine\nsession=0\ncopy_limit_mb=1\nfuture=x\nauto_reload=1\nfinal_newline=0\n\
+             tab=4\ntab_spaces=0\nclipboard_history=1\n"
         );
         assert!(Settings::load(&path).auto_reload);
+        settings.append_once("#key.", "#key.a=b\nkey.c = d, e\n");
+        settings.append_once("#key.", "twice\n");
+        assert_eq!(
+            (settings.find("key.a"), settings.find("key.c")),
+            (None, Some("d, e"))
+        );
         settings.session = true;
         settings.save(&path).unwrap();
         assert!(Settings::load(&path).session);

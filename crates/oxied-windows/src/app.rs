@@ -7,12 +7,14 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
 use std::thread;
 use std::time::Instant;
 
-use oxied_core::editor::{Editor, Input, Look, Question, Show, View};
+use oxied_core::editor::{Clip, Editor, Input, Look, Question, Show, View};
 use oxied_core::encoding;
 use oxied_core::hex::Format;
+use oxied_core::languages::{self, LANGUAGES};
 use oxied_core::pages::{Cache, DEFAULT_LIMIT, Host, PAGE};
 use oxied_core::recovery::{Recorder, Recovered, Store, Trouble};
 use oxied_core::settings::Settings;
@@ -30,33 +32,34 @@ use windows::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
 };
 use windows::Win32::UI::Controls::{
-    ICC_BAR_CLASSES, ICC_TAB_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx, NMHDR,
-    TCN_SELCHANGE,
+    ICC_BAR_CLASSES, ICC_LISTVIEW_CLASSES, ICC_TAB_CLASSES, INITCOMMONCONTROLSEX,
+    InitCommonControlsEx, NMHDR, TCN_SELCHANGE,
 };
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
     SystemParametersInfoForDpi,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    IsWindowEnabled, VK_A, VK_BACK, VK_C, VK_DELETE, VK_F6, VK_F7, VK_F8, VK_F9, VK_G, VK_INSERT,
-    VK_N, VK_O, VK_R, VK_S, VK_TAB, VK_V, VK_W, VK_X, VK_Y, VK_Z,
+    GetKeyState, IsWindowEnabled, VK_BACK, VK_DELETE, VK_DOWN, VK_F3, VK_INSERT, VK_LEFT,
+    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
     ACCEL, AppendMenuW, CS_DBLCLKS, CW_USEDEFAULT, CheckMenuItem, CheckMenuRadioItem,
     CreateAcceleratorTableW, CreateMenu, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyAcceleratorTable, DestroyWindow, DispatchMessageW, EnableMenuItem, FALT, FCONTROL,
-    FSHIFT, FVIRTKEY, GWLP_USERDATA, GetClientRect, GetForegroundWindow, GetMenu, GetMessageW,
-    GetWindowLongPtrW, GetWindowRect, HACCEL, HICON, HMENU, IDC_ARROW, IDYES, LoadCursorW,
-    LoadIconW, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNO,
-    MF_BYCOMMAND, MF_CHECKED, MF_ENABLED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING,
-    MF_UNCHECKED, MSG, MessageBoxW, MoveWindow, NONCLIENTMETRICSW, PostMessageW, PostQuitMessage,
-    RegisterClassExW, SPI_GETNONCLIENTMETRICS, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER,
-    SendMessageW, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-    TranslateAcceleratorW, TranslateMessage, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE,
-    WM_COMMAND, WM_COPYDATA, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND,
-    WM_INITMENUPOPUP, WM_NCDESTROY, WM_NOTIFY, WM_QUERYENDSESSION, WM_SETFOCUS, WM_SETTINGCHANGE,
-    WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER, WNDCLASSEXW, WS_CLIPCHILDREN,
+    FSHIFT, FVIRTKEY, GA_ROOT, GWLP_USERDATA, GetAncestor, GetClientRect, GetForegroundWindow,
+    GetMenu, GetMessageW, GetWindowLongPtrW, GetWindowRect, HICON, HMENU, IDC_ARROW, IDYES,
+    IsChild, IsDialogMessageW, LoadCursorW, LoadIconW, MB_DEFBUTTON2, MB_ICONERROR,
+    MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNO, MF_BYCOMMAND, MF_CHECKED, MF_ENABLED,
+    MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, MessageBoxW, MoveWindow,
+    NONCLIENTMETRICSW, PostMessageW, PostQuitMessage, RegisterClassExW, SPI_GETNONCLIENTMETRICS,
+    SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TranslateAcceleratorW,
+    TranslateMessage, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_COPYDATA,
+    WM_DESTROY, WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_INITMENUPOPUP, WM_KEYDOWN,
+    WM_NCDESTROY, WM_NOTIFY, WM_QUERYENDSESSION, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE,
+    WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER, WNDCLASSEXW, WS_CLIPCHILDREN,
     WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{HSTRING, PCWSTR, Result, w};
@@ -64,11 +67,15 @@ use windows::core::{HSTRING, PCWSTR, Result, w};
 use crate::chrome::{self, StatusBar, TabStrip};
 use crate::files::{self, FILES};
 use crate::palette::{self, Palette};
+use crate::panel::{Panel, WM_APP_CHOSEN};
 use crate::viewport::{self, Content, Viewport, WM_APP_CHANGED, WM_APP_FOCUSED, WM_APP_PAINTED};
-use crate::{clipboard, file_dialog, goto, instance, menu_bar, timing};
+use crate::{clipboard, dialog, file_dialog, goto, instance, menu_bar, panel, timing};
 
 mod convert;
+mod edit;
 mod keep;
+mod menu;
+mod search;
 
 const CLASS: PCWSTR = w!("OxiedMain");
 /// lParam is a boxed [`Loaded`].
@@ -86,6 +93,8 @@ const WM_APP_LATER: u32 = WM_APP + 9;
 const WM_APP_CONVERTED: u32 = WM_APP + 10;
 /// lParam is a boxed [`keep::Finished`].
 const WM_APP_SAVED: u32 = WM_APP + 8;
+/// lParam is a boxed [`search::Found`].
+const WM_APP_FOUND: u32 = WM_APP + 13;
 /// Looks whether the file was changed by another program.
 const CHECK_TIMER: usize = 1;
 /// How often, in ms.
@@ -243,6 +252,21 @@ struct App {
     later: RefCell<Vec<u16>>,
     /// Files that are read again, and the revision that the user gave up.
     reloading: RefCell<HashMap<TabId, u64>>,
+    search: search::Search,
+    /// Lets the thread that searches go on.
+    search_flow: RefCell<Option<Receiver<()>>>,
+    characters: Cell<Option<Panel>>,
+    history: RefCell<edit::History>,
+    history_panel: Cell<Option<Panel>>,
+    /// What the last command to select the next match looked at: case, and
+    /// whole words.
+    how_selected: Cell<(bool, bool)>,
+    /// The longest line, when lines were split the last time.
+    split_at: Cell<usize>,
+    /// Commands that need a file.
+    for_files: Vec<u16>,
+    /// What was entered in the column editor the last time.
+    column: RefCell<Vec<(u16, dialog::Value)>>,
 }
 
 pub fn run() -> Result<u8> {
@@ -252,7 +276,7 @@ pub fn run() -> Result<u8> {
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let controls = INITCOMMONCONTROLSEX {
         dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
-        dwICC: ICC_BAR_CLASSES | ICC_TAB_CLASSES,
+        dwICC: ICC_BAR_CLASSES | ICC_TAB_CLASSES | ICC_LISTVIEW_CLASSES,
     };
     // SAFETY: `controls` is fully initialised and lives across the call.
     let _ = unsafe { InitCommonControlsEx(&controls) };
@@ -276,15 +300,24 @@ fn run_window() -> Result<u8> {
     };
     register_class(instance)?;
     viewport::register_class(instance)?;
-    let hwnd = create_window(instance)?;
-    let (paths, note) = (setup.paths.clone(), setup.note.clone());
+    panel::register_class(instance)?;
+    let hwnd = create_window(instance, &setup.settings)?;
+    let (keys, wrong) = menu::shortcuts(&setup.settings);
+    let paths = setup.paths.clone();
+    let wrong = (!wrong.is_empty()).then(|| {
+        format!(
+            "These shortcuts in the settings are not used:\n\n{}",
+            wrong.join("\n")
+        )
+    });
+    let note = setup.note.clone().or(wrong);
     let app = Box::into_raw(Box::new(App::create(hwnd, instance, setup)?));
     // SAFETY: the pointer stays valid until after the message loop;
     // WM_NCDESTROY clears it before the box is freed below.
     let outcome = unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, app as isize);
         (*app).start(&paths, note.as_deref());
-        message_loop(hwnd)
+        message_loop(hwnd, &*app, &keys)
     };
     // SAFETY: the window is destroyed and its userdata cleared, so no other
     // reference remains.
@@ -378,7 +411,7 @@ fn register_class(instance: HINSTANCE) -> Result<()> {
     Ok(())
 }
 
-fn create_window(instance: HINSTANCE) -> Result<HWND> {
+fn create_window(instance: HINSTANCE, settings: &Settings) -> Result<HWND> {
     // SAFETY: the class is registered for `instance`; strings outlive the
     // calls; the window is owned by this thread and takes over the menu.
     unsafe {
@@ -392,7 +425,7 @@ fn create_window(instance: HINSTANCE) -> Result<HWND> {
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             None,
-            Some(menu()?),
+            Some(menu::bar(settings)?),
             Some(instance),
             None,
         )?;
@@ -414,120 +447,15 @@ fn create_window(instance: HINSTANCE) -> Result<HWND> {
     }
 }
 
-fn menu() -> Result<HMENU> {
-    // SAFETY: static strings; the bar owns the menus appended to it.
-    unsafe {
-        let item = |menu, id: u16, name| AppendMenuW(menu, MF_STRING, usize::from(id), name);
-        let file = CreatePopupMenu()?;
-        item(file, NEW, w!("&New\tCtrl+N"))?;
-        item(file, OPEN, w!("&Open…\tCtrl+O"))?;
-        item(file, RELOAD, w!("&Reload\tCtrl+R"))?;
-        item(file, AUTO_RELOAD, w!("Reload Changed Files by &Themselves"))?;
-        AppendMenuW(file, MF_SEPARATOR, 0, None)?;
-        item(file, SAVE, w!("&Save\tCtrl+S"))?;
-        item(file, SAVE_AS, w!("Save &As…\tCtrl+Shift+S"))?;
-        item(file, SAVE_SELECTION, w!("Save Se&lection As…"))?;
-        item(file, PATCH, w!("&Write Changes in Place…"))?;
-        item(file, EXPORT_CHANGES, w!("&Export Changes…"))?;
-        item(file, LOCATE, w!("Locate Or&iginal…"))?;
-        AppendMenuW(file, MF_SEPARATOR, 0, None)?;
-        item(file, SESSION, w!("&Keep Tabs and Changes"))?;
-        item(file, RECOVERY, w!("Kept &Data…"))?;
-        AppendMenuW(file, MF_SEPARATOR, 0, None)?;
-        item(file, CLOSE, w!("&Close Tab\tCtrl+W"))?;
-        item(file, EXIT, w!("E&xit\tAlt+F4"))?;
-        let edit = CreatePopupMenu()?;
-        item(edit, UNDO, w!("&Undo\tCtrl+Z"))?;
-        item(edit, REDO, w!("&Redo\tCtrl+Y"))?;
-        AppendMenuW(edit, MF_SEPARATOR, 0, None)?;
-        item(edit, CUT, w!("Cu&t\tCtrl+X"))?;
-        item(edit, COPY, w!("&Copy\tCtrl+C"))?;
-        item(edit, PASTE, w!("&Paste\tCtrl+V"))?;
-        item(edit, DELETE, w!("&Delete\tDel"))?;
-        item(edit, SELECT_ALL, w!("Select &All\tCtrl+A"))?;
-        AppendMenuW(edit, MF_SEPARATOR, 0, None)?;
-        item(edit, OVERWRITE, w!("&Overwrite\tIns"))?;
-        let search = CreatePopupMenu()?;
-        item(search, GO_TO, w!("&Go to…\tCtrl+G"))?;
-        let view = CreatePopupMenu()?;
-        item(view, TEXT_VIEW, w!("&Text\tF7"))?;
-        item(view, HEX_VIEW, w!("&Hex\tF8"))?;
-        item(view, SPLIT_VIEW, w!("&Split\tF9"))?;
-        AppendMenuW(view, MF_SEPARATOR, 0, None)?;
-        item(view, OTHER_VIEW, w!("&Other Side\tF6"))?;
-        item(view, LINKED, w!("Scroll Both Sides T&ogether"))?;
-        AppendMenuW(view, MF_SEPARATOR, 0, None)?;
-        item(view, WRAP, w!("&Wrap Lines\tAlt+Z"))?;
-        let choices = |parent, name, first: u16, labels: Vec<String>| -> Result<()> {
-            let menu = CreatePopupMenu()?;
-            for (id, label) in (first..).zip(labels) {
-                item(menu, id, PCWSTR(HSTRING::from(label).as_ptr()))?;
-            }
-            AppendMenuW(parent, MF_POPUP, menu.0 as usize, name)
-        };
-        let numbers = |all: [usize; 4]| all.iter().map(|n| format!("&{n}")).collect();
-        choices(view, w!("&Bytes per Row"), ROW, numbers(Format::ROWS))?;
-        choices(view, w!("Bytes per &Group"), GROUP, numbers(Format::GROUPS))?;
-        let encoding = convert::menu()?;
-        let window = CreatePopupMenu()?;
-        item(window, NEXT, w!("&Next Tab\tCtrl+Tab"))?;
-        item(window, PREVIOUS, w!("&Previous Tab\tCtrl+Shift+Tab"))?;
-        let help = CreatePopupMenu()?;
-        item(help, ABOUT, w!("&About Oxied"))?;
-        let bar = CreateMenu()?;
-        AppendMenuW(bar, MF_POPUP, file.0 as usize, w!("&File"))?;
-        AppendMenuW(bar, MF_POPUP, edit.0 as usize, w!("&Edit"))?;
-        AppendMenuW(bar, MF_POPUP, search.0 as usize, w!("&Search"))?;
-        AppendMenuW(bar, MF_POPUP, view.0 as usize, w!("&View"))?;
-        AppendMenuW(bar, MF_POPUP, encoding.0 as usize, w!("E&ncoding"))?;
-        AppendMenuW(bar, MF_POPUP, window.0 as usize, w!("&Window"))?;
-        AppendMenuW(bar, MF_POPUP, help.0 as usize, w!("&Help"))?;
-        Ok(bar)
-    }
+/// Whether a message is for the main window or one inside it.
+fn for_main(hwnd: HWND, msg: &MSG) -> bool {
+    // SAFETY: asks about windows; one that is gone has no root.
+    unsafe { GetAncestor(msg.hwnd, GA_ROOT) == hwnd }
 }
 
-fn shortcuts() -> Result<HACCEL> {
-    let key = |modifiers, key: u16, cmd| ACCEL {
-        fVirt: FVIRTKEY | modifiers,
-        key,
-        cmd,
-    };
-    let plain = FVIRTKEY;
+fn message_loop(hwnd: HWND, app: &App, keys: &[ACCEL]) -> Result<u8> {
     // SAFETY: the table is copied.
-    unsafe {
-        CreateAcceleratorTableW(&[
-            key(FCONTROL, VK_N.0, NEW),
-            key(FCONTROL, VK_O.0, OPEN),
-            key(FCONTROL, VK_S.0, SAVE),
-            key(FCONTROL | FSHIFT, VK_S.0, SAVE_AS),
-            key(FCONTROL, VK_W.0, CLOSE),
-            key(FCONTROL, VK_TAB.0, NEXT),
-            key(FCONTROL | FSHIFT, VK_TAB.0, PREVIOUS),
-            key(FCONTROL, VK_G.0, GO_TO),
-            key(plain, VK_F6.0, OTHER_VIEW),
-            key(plain, VK_F7.0, TEXT_VIEW),
-            key(plain, VK_F8.0, HEX_VIEW),
-            key(plain, VK_F9.0, SPLIT_VIEW),
-            key(FALT, VK_Z.0, WRAP),
-            key(FCONTROL, VK_R.0, RELOAD),
-            key(FCONTROL, VK_Z.0, UNDO),
-            key(FALT, VK_BACK.0, UNDO),
-            key(FCONTROL, VK_Y.0, REDO),
-            key(FCONTROL | FSHIFT, VK_Z.0, REDO),
-            key(FCONTROL, VK_X.0, CUT),
-            key(FSHIFT, VK_DELETE.0, CUT),
-            key(FCONTROL, VK_C.0, COPY),
-            key(FCONTROL, VK_INSERT.0, COPY),
-            key(FCONTROL, VK_V.0, PASTE),
-            key(FSHIFT, VK_INSERT.0, PASTE),
-            key(FCONTROL, VK_A.0, SELECT_ALL),
-            key(plain, VK_INSERT.0, OVERWRITE),
-        ])
-    }
-}
-
-fn message_loop(hwnd: HWND) -> Result<u8> {
-    let shortcuts = shortcuts()?;
+    let shortcuts = unsafe { CreateAcceleratorTableW(keys)? };
     let mut msg = MSG::default();
     let outcome = loop {
         // SAFETY: `msg` is a valid out-parameter, filled in before its use.
@@ -535,7 +463,9 @@ fn message_loop(hwnd: HWND) -> Result<u8> {
             match GetMessageW(&mut msg, None, 0, 0).0 {
                 -1 => break Err(windows::core::Error::from_thread()),
                 0 => break Ok(u8::try_from(msg.wParam.0).unwrap_or(u8::MAX)),
-                _ if TranslateAcceleratorW(hwnd, shortcuts, &msg) != 0 => {}
+                _ if for_main(hwnd, &msg) && TranslateAcceleratorW(hwnd, shortcuts, &msg) != 0 => {}
+                // Its fields have their own shortcuts.
+                _ if app.dialog_takes(&msg) => {}
                 _ => {
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
@@ -638,13 +568,18 @@ fn describe(path: String, editor: &Editor, found: Option<OnDisk>) -> [String; 8]
         (_, Some(line)) => format!("Line {}, offset {offset}", text::group_digits(line)),
         _ => format!("Offset {offset}"),
     };
-    let selected = editor.selection();
-    let selection = match selected.end - selected.start {
-        0 => String::new(),
-        count => format!("{} selected (0x{count:X})", text::group_digits(count)),
+    let count = editor.selected_len();
+    let selection = match editor.sels().len() {
+        1 if count == 0 => String::new(),
+        1 => format!("{} selected (0x{count:X})", text::group_digits(count)),
+        n => format!("{n} selections, {}", text::group_digits(count)),
     };
     let percent = |done: u64| (u128::from(done) * 100 / u128::from(len.max(1))) as u32;
     let state = match (editor.copied(), found, editor.counted()) {
+        _ if editor.working().is_some_and(|done| done > 0) => {
+            let done = percent(editor.working().unwrap_or(0));
+            format!("Working {done} %, Esc stops")
+        }
         (Some(done), ..) => format!("Copying {} %", percent(done)),
         (_, Some(OnDisk::Changed), _) => "Changed on disk".into(),
         (_, Some(OnDisk::Gone), _) => "Not on disk".into(),
@@ -656,7 +591,11 @@ fn describe(path: String, editor: &Editor, found: Option<OnDisk>) -> [String; 8]
         Some(half) => format!("{position}, typing {half:X}_"),
         None => position,
     };
-    let mode = if editor.overwrite() { "OVR" } else { "INS" };
+    let mode = match editor.overwrite() {
+        _ if editor.locked() => "Locked",
+        true => "OVR",
+        false => "INS",
+    };
     let ends = editor.line_ends().unwrap_or_default().into();
     [
         path,
@@ -723,6 +662,15 @@ impl App {
             work: RefCell::default(),
             later: RefCell::default(),
             reloading: RefCell::default(),
+            search: Default::default(),
+            search_flow: RefCell::default(),
+            characters: Cell::new(None),
+            history: RefCell::default(),
+            history_panel: Cell::new(None),
+            how_selected: Cell::new((false, false)),
+            split_at: Cell::new(80),
+            column: RefCell::default(),
+            for_files: menu::for_files(),
         };
         app.update_font();
         app.apply_palette(palette);
@@ -789,6 +737,7 @@ impl App {
         for view in self.views() {
             view.set_palette(palette);
         }
+        self.panels_changed(palette);
     }
 
     fn layout(&self) {
@@ -906,6 +855,13 @@ impl App {
                 }
             };
             let mut editor = editor.map_err(|error| format!("It cannot be read: {error}"))?;
+            {
+                let settings = self.settings.borrow();
+                editor.set_tab(settings.tab, settings.tab_spaces);
+                let tabs = self.tabs.borrow();
+                let tab = tabs.all().iter().find(|tab| tab.id == id);
+                editor.set_language(tab.map_or(0, |tab| languages::of_name(&tab.title())));
+            }
             if let Some(old) = &old {
                 editor.show_like(&old.borrow());
             } else if let Some(look) = self.looks.borrow_mut().remove(&id) {
@@ -1162,12 +1118,23 @@ impl App {
                 [
                     (AUTO_RELOAD, settings.auto_reload),
                     (SESSION, settings.session),
+                    (menu::TAB_SPACES, settings.tab_spaces),
+                    (menu::KEEP_HISTORY, settings.history),
                 ]
             };
             for (id, on) in checks {
                 let state = if on { MF_CHECKED } else { MF_UNCHECKED };
                 CheckMenuItem(bar, u32::from(id), (MF_BYCOMMAND | state).0);
             }
+            let radio = |first: u16, last: u16, id: u16| {
+                let (first, last) = (u32::from(first), u32::from(last));
+                let _ = CheckMenuRadioItem(bar, first, last, u32::from(id), MF_BYCOMMAND.0);
+            };
+            let stops = oxied_core::rows::TABS;
+            let tab = self.settings.borrow().tab;
+            let tab = stops.iter().position(|&stop| stop == tab).unwrap_or(0) as u16;
+            let last = menu::TAB_WIDTH + stops.len() as u16 - 1;
+            radio(menu::TAB_WIDTH, last, menu::TAB_WIDTH + tab);
             let conflict = self.active_id();
             let conflict = conflict.is_some_and(|id| self.conflicts.borrow().contains_key(&id));
             let on = |on| MF_BYCOMMAND | if on { MF_ENABLED } else { MF_GRAYED };
@@ -1178,18 +1145,18 @@ impl App {
             let rows = ROW..ROW + 4;
             let groups = GROUP..GROUP + 4;
             let ids = [GO_TO].into_iter().chain(TEXT_VIEW..=LINKED);
-            let ids = ids.chain(UNDO..=OVERWRITE);
+            let ids = ids.chain(self.for_files.iter().copied());
             let ids = ids.chain([SAVE, SAVE_AS, SAVE_SELECTION]);
+            let languages = menu::LANGUAGE..menu::LANGUAGE + LANGUAGES.len() as u16;
+            let ids = ids.chain(languages.clone());
             for id in ids.chain(rows).chain(groups) {
                 let _ = EnableMenuItem(bar, u32::from(id), MF_BYCOMMAND | state);
             }
             let editor = editor.as_ref().map(|editor| editor.borrow());
             self.refresh_encodings(editor.as_deref());
             let Some(editor) = editor else { return };
-            let radio = |first: u16, last: u16, id: u16| {
-                let (first, last) = (u32::from(first), u32::from(last));
-                let _ = CheckMenuRadioItem(bar, first, last, u32::from(id), MF_BYCOMMAND.0);
-            };
+            let language = menu::LANGUAGE + editor.language() as u16;
+            radio(languages.start, languages.end - 1, language);
             let view = match editor.shown() {
                 Show::One(View::Text) => TEXT_VIEW,
                 Show::One(View::Hex) => HEX_VIEW,
@@ -1202,13 +1169,15 @@ impl App {
             radio(ROW, ROW + 3, ROW + place(row));
             let group = Format::GROUPS.iter().position(|&n| n == format.group);
             radio(GROUP, GROUP + 3, GROUP + place(group));
-            let some = !editor.selection().is_empty();
+            let some = editor.selected_len() > 0;
+            let one = some && !editor.many();
             let gray = [
                 (UNDO, editor.can_undo()),
                 (REDO, editor.can_redo()),
                 (CUT, some),
                 (COPY, some),
-                (SAVE_SELECTION, some),
+                (SAVE_SELECTION, one),
+                (menu::UNDO_SELECT, editor.can_undo_sel()),
             ];
             for (id, _) in gray.into_iter().filter(|(_, usable)| !usable) {
                 let _ = EnableMenuItem(bar, u32::from(id), MF_BYCOMMAND | MF_GRAYED);
@@ -1217,6 +1186,9 @@ impl App {
                 (WRAP, editor.wrap()),
                 (LINKED, editor.linked()),
                 (OVERWRITE, editor.overwrite()),
+                (menu::LOCK, editor.locked()),
+                (menu::BEGIN_SELECT, editor.begun() == Some(false)),
+                (menu::BEGIN_RECT, editor.begun() == Some(true)),
             ];
             for (id, on) in checks {
                 let state = if on { MF_CHECKED } else { MF_UNCHECKED };
@@ -1420,16 +1392,22 @@ impl App {
             let editor = editor.borrow();
             (editor.selection(), editor.focus(), editor.revision())
         };
+        if editor.borrow().many() {
+            return self.copy_many(&editor, cut);
+        }
         let length = range.end - range.start;
         if length == 0 || self.copying.get() {
             return;
         }
         if length > MOST_COPIED {
             let most = text::length(MOST_COPIED);
-            editor
-                .borrow_mut()
-                .tell(&format!("Not copied: more than {most}"));
-            self.refresh_status();
+            let question = format!(
+                "More than {most} are not copied to the clipboard.\n\nSave the selection as a \
+                 file instead?"
+            );
+            if self.ask(&question) {
+                self.export_selection();
+            }
             return;
         }
         let copied = |bytes| Copied {
@@ -1462,6 +1440,32 @@ impl App {
         self.copying.set(started.is_ok());
     }
 
+    /// Copies every selection, each as a line.
+    fn copy_many(&self, editor: &Rc<RefCell<Editor>>, cut: bool) {
+        let result = editor.borrow().copied_many(MOST_AT_ONCE);
+        let set = result.and_then(|(text, bytes)| {
+            let encoding = Some(editor.borrow().encoding());
+            let set = clipboard::set(self.hwnd, &text, &bytes, encoding);
+            set.map_err(|error| error.message())?;
+            Ok(Clip {
+                text: Some(text.into()),
+                bytes: Some((bytes.into(), encoding)),
+            })
+        });
+        match set {
+            Ok(clip) => {
+                self.remember(&clip);
+                if cut {
+                    self.input(Input::Erase);
+                }
+            }
+            Err(why) => {
+                editor.borrow_mut().tell(&format!("Not copied: {why}"));
+                self.refresh_status();
+            }
+        }
+    }
+
     fn on_copied(&self, copied: Copied) {
         self.copying.set(false);
         let editor = self.editors.borrow().get(&copied.id).cloned();
@@ -1473,7 +1477,13 @@ impl App {
                 View::Hex if bytes.len() <= MOST_DIGITS => (hex::digits(&bytes), None),
                 View::Hex => (String::new(), None),
             };
-            clipboard::set(self.hwnd, &text, &bytes, encoding).map_err(|error| error.message())
+            let set = clipboard::set(self.hwnd, &text, &bytes, encoding);
+            set.map_err(|error| error.message())?;
+            self.remember(&Clip {
+                text: Some(text.into()),
+                bytes: Some((bytes.into(), encoding)),
+            });
+            Ok(())
         });
         if let Err(why) = result {
             editor.borrow_mut().tell(&format!("Not copied: {why}"));
@@ -1516,6 +1526,7 @@ impl App {
         // First, so that whatever comes from now on wakes again.
         self.woken.store(false, Ordering::Release);
         self.do_later();
+        self.go_on_replacing();
         let Some(editor) = self.editor() else {
             return;
         };
@@ -1569,6 +1580,22 @@ impl App {
         if let Some(editor) = self.editor() {
             change(&mut editor.borrow_mut());
             self.refresh_content();
+        }
+    }
+
+    /// Whether a message was one for the open dialog.
+    fn dialog_takes(&self, msg: &MSG) -> bool {
+        let Some(dialog) = self.open_dialog() else {
+            return false;
+        };
+        // SAFETY: windows of this thread, and a message that was just taken.
+        unsafe {
+            let inside = msg.hwnd == dialog || IsChild(dialog, msg.hwnd).as_bool();
+            if inside && msg.message == WM_KEYDOWN && msg.wParam.0 == usize::from(VK_F3.0) {
+                self.find_from_dialog(dialog, GetKeyState(i32::from(VK_SHIFT.0)) < 0);
+                return true;
+            }
+            inside && IsDialogMessageW(dialog, msg).as_bool()
         }
     }
 
@@ -1709,6 +1736,7 @@ impl App {
                 });
             }),
             _ if self.on_encoding(id) => {}
+            _ if self.on_edit(id) => {}
             _ => return,
         }
         if metrics::enabled() {
@@ -1815,6 +1843,20 @@ impl App {
                 self.on_command(wparam.0 as u16);
                 Some(LRESULT(0))
             }
+            WM_APP_FOUND => {
+                // SAFETY: only the thread of `search` posts this, with a box.
+                let found = unsafe { Box::from_raw(lparam.0 as *mut search::Found) };
+                self.on_found(*found);
+                Some(LRESULT(0))
+            }
+            dialog::WM_APP_DIALOG => {
+                self.on_dialog(wparam.0 as u16, HWND(lparam.0 as *mut _));
+                Some(LRESULT(0))
+            }
+            WM_APP_CHOSEN => {
+                self.on_chosen(wparam.0, lparam.0.max(0) as usize);
+                Some(LRESULT(0))
+            }
             WM_COPYDATA => {
                 let paths = instance::taken_over(self.hwnd, lparam)?;
                 self.open(&paths);
@@ -1824,8 +1866,12 @@ impl App {
                 self.check();
                 let copies = self.editor().is_some_and(|e| e.borrow().copied().is_some());
                 self.resume_converting();
+                self.go_on_replacing();
+                let works = self
+                    .editor()
+                    .is_some_and(|e| e.borrow().working().is_some());
                 let converts = self.converting.borrow().is_some();
-                if copies || converts || !self.work.borrow().is_empty() {
+                if copies || works || converts || !self.work.borrow().is_empty() {
                     self.refresh_status();
                 }
                 self.note_session();

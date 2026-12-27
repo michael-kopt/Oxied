@@ -110,6 +110,16 @@ pub fn set(owner: HWND, text: &str, bytes: &[u8], encoding: Option<Encoding>) ->
     clipboard.write(u32::from(CF_UNICODETEXT.0), &[&wide])
 }
 
+/// Puts only text there.
+pub fn set_text(owner: HWND, text: &str) -> Result<()> {
+    let clipboard = Opened::new(owner)?;
+    // SAFETY: it is open and belongs to our window from here on.
+    unsafe { EmptyClipboard()? };
+    let wide = text.encode_utf16().chain([0]);
+    let wide: Vec<u8> = wide.flat_map(u16::to_le_bytes).collect();
+    clipboard.write(u32::from(CF_UNICODETEXT.0), &[&wide])
+}
+
 pub fn get(owner: HWND) -> Result<Clip> {
     let clipboard = Opened::new(owner)?;
     let text = clipboard.read(u32::from(CF_UNICODETEXT.0)).map(|bytes| {

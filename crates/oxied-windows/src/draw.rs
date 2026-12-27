@@ -56,6 +56,8 @@ pub struct Brushes {
     pub dim: ID2D1SolidColorBrush,
     pub accent: ID2D1SolidColorBrush,
     pub selected: ID2D1SolidColorBrush,
+    pub found: ID2D1SolidColorBrush,
+    pub found_text: ID2D1SolidColorBrush,
 }
 
 pub fn color(value: COLORREF) -> D2D1_COLOR_F {
@@ -68,6 +70,51 @@ pub fn color(value: COLORREF) -> D2D1_COLOR_F {
     }
 }
 
+/// Characters on another ground: selected, or a match of a search.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mark {
+    pub cells: Range<usize>,
+    pub found: bool,
+}
+
+impl Mark {
+    pub fn selected(cells: Range<usize>) -> Self {
+        Self {
+            cells,
+            found: false,
+        }
+    }
+
+    /// In order and without overlaps; what is selected covers matches.
+    pub fn arrange(selected: Vec<Range<usize>>, found: Vec<Range<usize>>) -> Vec<Self> {
+        let mut selected: Vec<_> = selected.into_iter().filter(|r| !r.is_empty()).collect();
+        selected.sort_by_key(|range| range.start);
+        let mut marks: Vec<Self> = Vec::new();
+        for range in found {
+            let mut at = range.start;
+            let near = |s: &&Range<usize>| s.end > range.start && s.start < range.end;
+            for over in selected.iter().filter(near) {
+                if over.start > at {
+                    marks.push(Self {
+                        cells: at..over.start,
+                        found: true,
+                    });
+                }
+                at = at.max(over.end);
+            }
+            if at < range.end {
+                marks.push(Self {
+                    cells: at..range.end,
+                    found: true,
+                });
+            }
+        }
+        marks.extend(selected.into_iter().map(Self::selected));
+        marks.sort_by_key(|mark| mark.cells.start);
+        marks
+    }
+}
+
 impl Brushes {
     pub fn new(target: &ID2D1RenderTarget, palette: &Palette) -> Result<Self> {
         // SAFETY: the color outlives the call.
@@ -77,6 +124,8 @@ impl Brushes {
             dim: brush(palette.dim)?,
             accent: brush(palette.accent)?,
             selected: brush(palette.selected)?,
+            found: brush(palette.found)?,
+            found_text: brush(palette.found_text)?,
         })
     }
 }
@@ -224,7 +273,8 @@ impl Line {
         self.first + before.count()
     }
 
-    /// Draws it at `(x, y)`, the characters of `selected` on the accent.
+    /// Draws it at `(x, y)`, with the grounds of the marks, which are in order
+    /// and do not overlap.
     pub fn draw(
         &self,
         target: &ID2D1RenderTarget,
@@ -232,12 +282,21 @@ impl Line {
         brushes: &Brushes,
         ink: &ID2D1SolidColorBrush,
         (x, y): (f32, f32),
-        selected: Range<usize>,
+        marks: &[Mark],
     ) {
         let count = self.text.chars().count();
         let inside = |cell: usize| cell.saturating_sub(self.first).min(count);
-        let (from, to) = (inside(selected.start), inside(selected.end));
-        if from < to {
+        let marks = marks.iter().filter_map(|mark| {
+            let (from, to) = (inside(mark.cells.start), inside(mark.cells.end));
+            let brushes = if mark.found {
+                (&brushes.found, &brushes.found_text)
+            } else {
+                (&brushes.accent, &brushes.selected)
+            };
+            (from < to).then_some((from, to, brushes))
+        });
+        let marks: Vec<_> = marks.collect();
+        for &(from, to, (ground, _)) in &marks {
             let area = D2D_RECT_F {
                 left: x + self.x(self.first + from),
                 top: y,
@@ -245,33 +304,35 @@ impl Line {
                 bottom: y + fonts.height.get(),
             };
             // SAFETY: between BeginDraw and EndDraw; the area outlives it.
-            unsafe { target.FillRectangle(&area, &brushes.accent) };
+            unsafe { target.FillRectangle(&area, ground) };
         }
         let Some(layout) = &self.layout else {
             let bytes = self.text.as_bytes();
-            let parts = [
-                (0, from, ink),
-                (from, to, &brushes.selected),
-                (to, count, ink),
-            ];
-            for (start, end, ink) in parts {
+            let draw = |start: usize, end: usize, ink: &ID2D1SolidColorBrush| {
                 let at = x + self.x + start as f32 * self.width;
                 self.glyphs(target, fonts, &bytes[start..end], (at, y), ink);
+            };
+            let mut done = 0;
+            for &(from, to, (_, text)) in &marks {
+                draw(done, from, ink);
+                draw(from, to, text);
+                done = to;
             }
+            draw(done, count, ink);
             return;
         };
         let units = |cells: usize| -> u32 {
             let units = self.text.chars().take(cells).map(char::len_utf16);
             units.sum::<usize>() as u32
         };
-        // SAFETY: as above; the layout keeps the brush alive.
+        // SAFETY: as above; the layout keeps the brushes alive.
         unsafe {
-            if from < to {
+            for &(from, to, (_, text)) in &marks {
                 let range = DWRITE_TEXT_RANGE {
                     startPosition: units(from),
                     length: units(to) - units(from),
                 };
-                let _ = layout.SetDrawingEffect(&brushes.selected, range);
+                let _ = layout.SetDrawingEffect(text, range);
             }
             let origin = Vector2 { x: x + self.x, y };
             let options = D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
@@ -313,5 +374,20 @@ impl Line {
             target.DrawGlyphRun(origin, &run, ink, DWRITE_MEASURING_MODE_NATURAL);
             ManuallyDrop::drop(&mut run.fontFace);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_selected_covers_matches() {
+        let marks = Mark::arrange(vec![8..9, 2..4, 5..5], vec![1..6, 8..9]);
+        let marks: Vec<_> = marks.into_iter().map(|m| (m.cells, m.found)).collect();
+        assert_eq!(
+            marks,
+            [(1..2, true), (2..4, false), (4..6, true), (8..9, false)]
+        );
     }
 }

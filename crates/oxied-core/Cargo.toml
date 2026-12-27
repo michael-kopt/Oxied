@@ -12,3 +12,6 @@ workspace = true
 [dependencies]
 # The tables of the Chinese, Japanese and Korean encodings.
 encoding_rs.workspace = true
+# Every search; it also finds plain text fast.
+regex.workspace = true
+regex-syntax.workspace = true

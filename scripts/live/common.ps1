@@ -73,6 +73,29 @@ public static class Acc {
     }
 }
 '@
+Add-Type @'
+using System; using System.Text; using System.Runtime.InteropServices;
+public static class M {
+    [DllImport("user32.dll")] static extern IntPtr GetMenu(IntPtr h);
+    [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr m);
+    [DllImport("user32.dll")] static extern IntPtr GetSubMenu(IntPtr m, int at);
+    [DllImport("user32.dll")] static extern uint GetMenuState(IntPtr m, uint id, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetMenuStringW(IntPtr m, uint at, StringBuilder text, int size, uint flags);
+    // All entries under a path like "Encoding/Character Sets", checked ones with a star.
+    public static string[] Items(IntPtr window, string path) {
+        var menu = GetMenu(window);
+        foreach (var name in path.Split('/')) {
+            var found = IntPtr.Zero;
+            for (int i = 0; i < GetMenuItemCount(menu); i++) if (Name(menu, i) == name) found = GetSubMenu(menu, i);
+            menu = found;
+        }
+        var all = new string[Math.Max(0, GetMenuItemCount(menu))];
+        for (int i = 0; i < all.Length; i++) all[i] = ((GetMenuState(menu, (uint)i, 0x400) & 8) != 0 && GetSubMenu(menu, i) == IntPtr.Zero ? "*" : "") + Name(menu, i);
+        return all;
+    }
+    static string Name(IntPtr menu, int at) { var text = new StringBuilder(200); GetMenuStringW(menu, (uint)at, text, 200, 0x400); return text.ToString().Replace("&&", "\u0001").Replace("&", "").Replace("\u0001", "&"); }
+}
+'@
 # These take the keyboard, the mouse and the screen.
 if (-not $env:OXIED_TEST_ROOT) { throw 'This runs in the virtual machine only: use run-vm.ps1' }
 $failures = 0
@@ -146,6 +169,29 @@ function Keys([string]$text) {
 }
 # Chooses from the menu, by its number; the menu itself is as Windows makes it.
 function Choose([int]$id) { [void][W]::PostMessage($main, 0x111, $id, 0); Start-Sleep -Milliseconds 150 }
+# Chooses from the menu with the keyboard only, by the names of the entries,
+# as in 'Edit/Line Operations/Join Lines'.
+function Menu([string]$path) {
+    if (-not (WaitFor { [W]::Front($script:main) } 2000)) { throw 'not in front: input not sent' }
+    $parts = $path -split '/'; $letter = @{ File = 'f'; Edit = 'e'; Search = 's'; View = 'v'; Encoding = 'n'; Language = 'l'; Settings = 't' }[$parts[0]]
+    $keys = "%$letter"; $at = $parts[0]
+    foreach ($part in $parts[1..($parts.Count - 1)]) {
+        $all = @([M]::Items($script:main, $at) -replace '\t.*' -replace '^\*' -ne ''); $place = [array]::IndexOf($all, $part)
+        if ($place -lt 0) { throw "no '$part' in the menu $at" }
+        $at += "/$part"; if ($place) { $keys += "{DOWN $place}" }
+        $keys += if ($at -eq $path) { '{ENTER}' } else { '{RIGHT}' }
+    }
+    [Windows.Forms.SendKeys]::SendWait($keys); Start-Sleep -Milliseconds 200
+}
+# Keys as SendKeys writes them, for the dialog or panel with this title.
+function Box([string]$title, [string]$class = '#32770') { [W]::FindNamed(0, 0, $class, $title) }
+function BoxKeys($box, [string]$keys) {
+    if ($box -eq 0 -or -not (WaitFor { [W]::Front($box) } 2000)) { throw 'the dialog is not in front: input not sent' }
+    Start-Sleep -Milliseconds 100; [Windows.Forms.SendKeys]::SendWait($keys); Start-Sleep -Milliseconds 150
+}
+function BoxText($box) { (([Windows.Automation.AutomationElement]::FromHandle($box).FindAll('Children', [Windows.Automation.Condition]::TrueCondition)) | ForEach-Object { $_.Current.Name }) -join ' | ' }
+# Whether the active file has this text now.
+function Has([string]$want, [int]$ms = 4000) { WaitFor { ($script:seen = Everything) -ceq $want } $ms }
 # Whether the program asks something; and the answer to it, y or n.
 function Asked([int]$ms = 5000) { WaitFor { $w = [W]::GetForegroundWindow(); $w -ne $script:main -and $w -ne 0 -and [W]::FindWindowEx(0, 0, '#32770', 0) -ne 0 -and -not [W]::IsWindowEnabled($script:main) } $ms }
 function Answer([string]$key) {
@@ -238,12 +284,12 @@ function Leftovers([string]$name) {
     $count
 }
 
-# A picture of the window, in $TestOut.
-function Picture([string]$name) {
+# A picture of the window, or of another one, in $TestOut.
+function Picture([string]$name, $window = $script:main) {
     [void][IO.Directory]::CreateDirectory($TestOut)
     [void][W]::SetThreadDpiAwarenessContext(-4)
-    $r = [W+RECT]::new(); [void][W]::GetWindowRect($script:main, [ref]$r)
+    $r = [W+RECT]::new(); [void][W]::GetWindowRect($window, [ref]$r)
     $image = [Drawing.Bitmap]::new($r.R - $r.L, $r.B - $r.T); $g = [Drawing.Graphics]::FromImage($image)
-    $dc = $g.GetHdc(); [void][W]::PrintWindow($script:main, $dc, 2); $g.ReleaseHdc($dc); $g.Dispose()
+    $dc = $g.GetHdc(); [void][W]::PrintWindow($window, $dc, 2); $g.ReleaseHdc($dc); $g.Dispose()
     $image.Save((Join-Path $TestOut "$name.png")); $image
 }

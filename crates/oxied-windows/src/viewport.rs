@@ -4,11 +4,13 @@
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use oxied_core::editor::{Command, Editor, Frame, HexRow, Input, Move, Rows, Size, View};
+use oxied_core::editor::{Command, Editor, Frame, HexRow, Input, Job, Move, Rows, Size, View};
 use oxied_core::hex::{self, Format};
 use oxied_core::metrics;
+use oxied_core::ops::Op;
 use oxied_core::pages::Miss;
 use oxied_core::rows::{MAX_ROW, Row};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -36,7 +38,7 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::Ime::{GCS_COMPSTR, GCS_RESULTSTR, ISC_SHOWUICOMPOSITIONWINDOW};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VIRTUAL_KEY, VK_BACK, VK_CONTROL,
-    VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN,
+    VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN,
     VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -51,12 +53,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_DROPFILES, WM_ERASEBKGND, WM_GETOBJECT, WM_HSCROLL, WM_IME_COMPOSITION,
     WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS,
     WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_SIZE, WM_TIMER, WM_VSCROLL, WNDCLASSEXW, WS_CHILD,
-    WS_CLIPSIBLINGS, WS_HSCROLL, WS_VSCROLL,
+    WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WM_VSCROLL, WNDCLASSEXW,
+    WS_CHILD, WS_CLIPSIBLINGS, WS_HSCROLL, WS_VSCROLL,
 };
 use windows::core::{PCWSTR, Result, w};
 
-use crate::draw::{Brushes, Fonts, Line, color};
+use crate::draw::{Brushes, Fonts, Line, Mark, color};
 use crate::palette::Palette;
 use crate::{ime, uia};
 
@@ -158,8 +160,8 @@ struct Part {
     left: usize,
     text: String,
     dim: bool,
-    /// The characters that are selected.
-    marked: Range<usize>,
+    /// The characters that are selected or found.
+    marked: Vec<Mark>,
 }
 
 /// One row as it is painted.
@@ -169,6 +171,8 @@ struct Strip {
     parts: Vec<Part>,
     /// Where a caret is marked, and how wide; without a width by a line.
     boxes: Vec<(f32, f32)>,
+    /// It has a bookmark.
+    kept: bool,
     /// From where to where a line is below what is being composed.
     under: Option<(f32, f32)>,
 }
@@ -204,6 +208,8 @@ pub struct State {
     /// The last picture had gaps, or was put off for them.
     missing: Cell<bool>,
     dragging: Cell<bool>,
+    /// That makes a rectangle.
+    boxed: Cell<bool>,
     /// What an input method has so far, and the caret in it, in characters.
     composed: RefCell<(String, usize)>,
     /// The first half of a character that comes in two messages.
@@ -301,6 +307,7 @@ impl Viewport {
             painted: Cell::new(None),
             missing: Cell::new(false),
             dragging: Cell::new(false),
+            boxed: Cell::new(false),
             composed: RefCell::default(),
             high: Cell::new(None),
             wheel: Cell::new((0, 0)),
@@ -723,7 +730,23 @@ impl State {
             VK_BACK if !ctrl => Some(Input::Backspace),
             VK_DELETE if !ctrl && !shift => Some(Input::Delete),
             VK_RETURN if !ctrl => Some(Input::Enter),
-            VK_TAB if !ctrl && !shift => Some(Input::Type("\t".into(), false)),
+            VK_TAB if !ctrl => {
+                let Some(editor) = self.editor() else {
+                    return false;
+                };
+                let lines = self.view == View::Text && editor.borrow().spans_lines();
+                if shift || lines {
+                    if self.view == View::Hex {
+                        return false;
+                    }
+                    let op = if shift { Op::Outdent } else { Op::Indent };
+                    editor.borrow_mut().start(Job::Op(Arc::new(op), false));
+                    self.tell_change(hwnd);
+                    return true;
+                }
+                let text = editor.borrow().tab_text();
+                Some(Input::Type(text.into(), false))
+            }
             _ => None,
         };
         if let Some(input) = input {
@@ -732,7 +755,15 @@ impl State {
         }
         let to = match key {
             VK_ESCAPE => {
-                let dropped = self.editor().is_some_and(|e| e.borrow_mut().drop_half());
+                // One thing at a time, the most recent first.
+                let dropped = self.editor().is_some_and(|editor| {
+                    let mut editor = editor.borrow_mut();
+                    let marked = editor.marks_found();
+                    editor.drop_half() || editor.stop() || editor.drop_many() || {
+                        editor.set_marked(None);
+                        marked
+                    }
+                });
                 if dropped {
                     self.tell_change(hwnd);
                 }
@@ -757,6 +788,46 @@ impl State {
         };
         self.command(hwnd, Command::Move(to, shift));
         true
+    }
+
+    /// Alt+Shift and an arrow make a rectangle.
+    fn rect_key(&self, hwnd: HWND, key: VIRTUAL_KEY) {
+        if self.view != View::Text || !pressed(VK_SHIFT) || pressed(VK_CONTROL) {
+            return;
+        }
+        let to = match key {
+            VK_LEFT => Move::Left,
+            VK_RIGHT => Move::Right,
+            VK_UP => Move::Up,
+            VK_DOWN => Move::Down,
+            VK_PRIOR => Move::PageUp,
+            VK_NEXT => Move::PageDown,
+            VK_HOME => Move::RowStart,
+            VK_END => Move::RowEnd,
+            _ => return,
+        };
+        self.command(hwnd, Command::Rect(to));
+    }
+
+    /// The row at a point in pixels, and the column, also past its end.
+    fn corner_at(&self, hwnd: HWND, x: i32, y: i32) -> Option<(u64, usize)> {
+        let (frame, _) = self.frame()?;
+        let Rows::Text(rows) = &frame.rows else {
+            return None;
+        };
+        let scale = scale(hwnd);
+        let (x, y) = (x as f32 * scale - MARGIN, y as f32 * scale - MARGIN);
+        let index = (y / self.fonts.height.get()).max(0.0) as usize;
+        let row = rows.get(index).or(rows.last())?;
+        let line = self.line(hwnd, &row.text, frame.left);
+        let cells = row.cells.len();
+        let past = ((x - line.x(cells)) / self.fonts.width).round();
+        let column = if past > 0.0 {
+            row.column(cells) + past as usize
+        } else {
+            row.column(line.cell(x))
+        };
+        Some((row.start, column))
     }
 
     fn wheel(&self, hwnd: HWND, delta: i32, sideways: bool) {
@@ -886,6 +957,23 @@ impl State {
         Viewport(hwnd).focus();
         self.finish(hwnd);
         let shift = pressed(VK_SHIFT);
+        let text = self.view == View::Text;
+        self.boxed.set(text && pressed(VK_MENU));
+        if self.boxed.get() {
+            if let Some((row, column)) = self.corner_at(hwnd, x, y) {
+                self.command(hwnd, Command::Corner(row, column, shift));
+            }
+            self.dragging.set(true);
+            // SAFETY: as below.
+            unsafe { SetCapture(hwnd) };
+            return;
+        }
+        if text && pressed(VK_CONTROL) {
+            if let Some(offset) = self.offset_at(hwnd, x, y, false) {
+                self.command(hwnd, Command::AddCaret(offset));
+            }
+            return;
+        }
         if let Some(offset) = self.offset_at(hwnd, x, y, shift) {
             self.command(hwnd, Command::Place(offset, shift));
             self.dragging.set(true);
@@ -911,6 +999,12 @@ impl State {
                 SetTimer(Some(hwnd), DRAG_TIMER, 30, None);
                 self.command(hwnd, Command::Scroll(outside));
             }
+        }
+        if self.boxed.get() {
+            if let Some((row, column)) = self.corner_at(hwnd, x, y.clamp(0, height - 1)) {
+                self.command(hwnd, Command::Corner(row, column, true));
+            }
+            return;
         }
         if let Some(offset) = self.offset_at(hwnd, x, y.clamp(0, height - 1), true)
             && self.editor().map(|editor| editor.borrow().caret()) != Some(offset)
@@ -1021,23 +1115,58 @@ impl State {
                     for row in rows {
                         let mut strip = Strip {
                             offset: row.start,
-                            parts: vec![Part {
-                                text: row.text.clone(),
-                                left: frame.left,
-                                dim: row.cells.is_empty(),
-                                marked: row.span(&frame.selection),
-                                x: 0.0,
-                            }],
+                            kept: frame.marks.iter().any(|&at| row.has(at, frame.len)),
                             ..Default::default()
                         };
+                        let mut text = row.text.clone();
+                        let mut selected = vec![row.span(&frame.selection)];
+                        selected.extend(frame.more.iter().map(|sel| row.span(&sel.range())));
+                        // Carets of this row, that of the system first.
+                        let mut carets = Vec::new();
                         if row.has(frame.caret, frame.len) {
-                            let line = self.line(hwnd, &row.text, frame.left);
-                            let x = line.x(row.cell(frame.caret));
-                            if !focused {
-                                strip.boxes.push((x, 0.0));
-                            }
-                            picture.caret = Some((x, picture.strips.len()));
+                            carets.push((row.cell(frame.caret) + frame.pad, true));
                         }
+                        for sel in &frame.more {
+                            if row.has(sel.caret, frame.len) {
+                                carets.push((row.cell(sel.caret) + sel.pad, false));
+                            }
+                        }
+                        if let Some(rect) = frame.rect.as_ref().filter(|_| !carets.is_empty()) {
+                            // It goes on where the row has ended.
+                            let (cells, end) = (row.cells.len(), row.column(row.cells.len()));
+                            let room = rect.end.saturating_sub(end);
+                            text.extend(std::iter::repeat_n(' ', room));
+                            selected.push(cells + rect.start.saturating_sub(end)..cells + room);
+                            let right = frame.rect_right;
+                            let to = if right { rect.end } else { rect.start };
+                            for (cell, _) in &mut carets {
+                                *cell = if to > end { cells + to - end } else { *cell };
+                            }
+                        } else if let Some(most) = carets.iter().map(|(cell, _)| *cell).max() {
+                            let room = most.saturating_sub(row.cells.len());
+                            text.extend(std::iter::repeat_n(' ', room));
+                        }
+                        if !carets.is_empty() {
+                            let line = self.line(hwnd, &text, frame.left);
+                            for (cell, main) in carets {
+                                let x = line.x(cell);
+                                if main {
+                                    picture.caret = Some((x, picture.strips.len()));
+                                }
+                                if !main || !focused {
+                                    strip.boxes.push((x, 0.0));
+                                }
+                            }
+                        }
+                        let near = |hit: &&Range<u64>| hit.end > row.start && hit.start < row.next;
+                        let found = frame.hits.iter().filter(near).map(|hit| row.span(hit));
+                        strip.parts.push(Part {
+                            marked: Mark::arrange(selected, found.collect()),
+                            text,
+                            left: frame.left,
+                            dim: row.cells.is_empty(),
+                            x: 0.0,
+                        });
                         self.show_composed(hwnd, &mut picture, frame, row, &mut strip, focused);
                         picture.strips.push(strip);
                     }
@@ -1071,7 +1200,7 @@ impl State {
         strip.under = Some((line.x(cell), line.x(end)));
         picture.caret = Some((line.x(cell + composed.1), picture.strips.len()));
         strip.parts[0].text = text;
-        strip.parts[0].marked = 0..0;
+        strip.parts[0].marked = Vec::new();
     }
 
     fn hex_strip(
@@ -1102,28 +1231,33 @@ impl State {
             digits.replace_range(column..column + 2, &format!("{half:X}_"));
         }
         let byte = |offset: u64| (offset.saturating_sub(row.offset)).min(count as u64) as usize;
-        let (from, to) = (byte(frame.selection.start), byte(frame.selection.end));
-        let marked = if from < to {
-            (format.column(from)..format.column(to - 1) + 2, from..to)
-        } else {
-            (0..0, 0..0)
-        };
+        let mut marked = (Vec::new(), Vec::new());
+        let more = frame.more.iter().map(|sel| sel.range());
+        for range in std::iter::once(frame.selection.clone()).chain(more) {
+            let (from, to) = (byte(range.start), byte(range.end));
+            if from < to {
+                marked
+                    .0
+                    .push(format.column(from)..format.column(to - 1) + 2);
+                marked.1.push(from..to);
+            }
+        }
         let part = |column: usize, text, dim, marked| Part {
             x: (column as f32 - frame.left as f32).max(0.0) * width,
             left: frame.left.saturating_sub(column),
             text,
             dim,
-            marked,
+            marked: Mark::arrange(marked, Vec::new()),
         };
         let mut strip = Strip {
             offset: row.offset,
             parts: vec![
-                part(0, offset, true, 0..0),
+                part(0, offset, true, Vec::new()),
                 part(columns.bytes, digits, false, marked.0),
                 part(columns.text, text, false, marked.1),
             ],
-            boxes: Vec::new(),
-            under: None,
+            kept: frame.marks.iter().any(|at| (row.offset..end).contains(at)),
+            ..Default::default()
         };
         // At the very end the caret stands after the last byte.
         let next = row.offset + format.row as u64;
@@ -1327,6 +1461,16 @@ impl State {
             // Nothing may reach into rows that are not painted now.
             // SAFETY: as above.
             unsafe { target.PushAxisAlignedClip(&row, D2D1_ANTIALIAS_MODE_ALIASED) };
+            if strip.kept {
+                let mark = D2D_RECT_F {
+                    left: 1.0,
+                    top: y + 2.0,
+                    right: 5.0,
+                    bottom: y + height - 2.0,
+                };
+                // SAFETY: as above.
+                unsafe { target.FillRectangle(&mark, &brushes.accent) };
+            }
             for part in &strip.parts {
                 let line = self.line(hwnd, &part.text, part.left);
                 let ink = if part.dim {
@@ -1335,7 +1479,7 @@ impl State {
                     &brushes.text
                 };
                 let at = (MARGIN + part.x, y);
-                line.draw(target, &self.fonts, brushes, ink, at, part.marked.clone());
+                line.draw(target, &self.fonts, brushes, ink, at, &part.marked);
             }
             if let Some((from, to)) = strip.under {
                 let line = D2D_RECT_F {
@@ -1444,6 +1588,8 @@ unsafe extern "system" fn window_proc(
                 return LRESULT(0);
             }
             WM_KEYDOWN if state.key(hwnd, VIRTUAL_KEY(low(wparam.0))) => return LRESULT(0),
+            // Windows has to know, or letting go of Alt opens the menu.
+            WM_SYSKEYDOWN => state.rect_key(hwnd, VIRTUAL_KEY(low(wparam.0))),
             WM_CHAR => {
                 state.character(hwnd, low(wparam.0));
                 return LRESULT(0);
@@ -1469,6 +1615,14 @@ unsafe extern "system" fn window_proc(
             }
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 state.click(hwnd, point.0, point.1);
+                if msg == WM_LBUTTONDBLCLK
+                    && state.view == View::Text
+                    && let Some(editor) = state.editor()
+                    && editor.borrow_mut().select_word()
+                {
+                    state.drop_drag(hwnd);
+                    state.tell_change(hwnd);
+                }
                 return LRESULT(0);
             }
             WM_MOUSEMOVE if state.dragging.get() => {

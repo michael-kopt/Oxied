@@ -292,7 +292,7 @@ Open: how the East Asian fonts look in columns, UTF-16 without a byte-order mark
 
 ### M5 — Complete the text editing workflow
 
-Use the [Notepad++ Edit menu](docs/reference/notepad-plus-plus-edit-menu.png) as the coverage checklist. Every entry visible in it is covered below, with the same shortcuts. The screenshot does not show the submenus, so their operations are proposed defaults. It also ends at a separator, so check an installed Notepad++ for entries below Clipboard History, such as read-only commands. Keep commands available from native menus and configurable shortcuts.
+Use the [Notepad++ Edit menu](docs/reference/notepad-plus-plus-edit-menu.png) as the coverage checklist. Every entry visible in it is covered below, with the same shortcuts. The screenshot does not show the submenus, so their operations are proposed defaults. It also ends at a separator, so check an installed Notepad++ for entries below Clipboard History, such as read-only commands. *(Checked: its submenus are taken over, with these additions of Oxied: decimals and length as orders for sorting, a column and encoded bytes under Paste Special.)* Keep commands available from native menus and configurable shortcuts. *(Done: `app/menu.rs` has both. Shortcuts are `key.<name>=` lines in `ox.ini`.)*
 
 | Command group | Windows behavior to implement |
 |---|---|
@@ -313,12 +313,26 @@ Use the [Notepad++ Edit menu](docs/reference/notepad-plus-plus-edit-menu.png) as
 
 **Menu bar.** File, Edit, Search, View, Encoding, Language, Settings, Window and Help. Language only selects highlighting. Leave out Tools, Macro, Run and Plugins from the reference, in line with the scope boundary.
 
-- [ ] Add find next/previous, find all, wrap, match case, whole word, escaped sequences, regular expressions, replace, replace all, go to line and bookmarks. Support selection, current document and open tabs.
-- [ ] Use streaming literal searches across page boundaries. For regex patterns requiring unbounded context, provide a documented bounded mode or reject unsupported patterns before execution. Never report incomplete results as complete.
-- [ ] Stream large result sets and cap live highlights. Keep Select All as a range. Preview match counts for bulk changes, allow cancellation and commit one undoable revision. Offer export when a selection exceeds the clipboard limit.
+- [x] Add find next/previous, find all, wrap, match case, whole word, escaped sequences, regular expressions, replace, replace all, go to line and bookmarks. Support selection, current document and open tabs.
+  *(Done: `find.rs` and `app/search.rs`, one dialog for all of it. F3 in the dialog works, too.)*
+- [x] Use streaming literal searches across page boundaries. For regex patterns requiring unbounded context, provide a documented bounded mode or reject unsupported patterns before execution. Never report incomplete results as complete.
+  *(Done with the crate `regex`, which has no look-around and no references back. A match is at most 64 KB long. The program says so for expressions that could match more, and a longer match at some place stops the search with its offset.)*
+- [x] Stream large result sets and cap live highlights. Keep Select All as a range. Preview match counts for bulk changes, allow cancellation and commit one undoable revision. Offer export when a selection exceeds the clipboard limit.
+  *(Done. The list has the first 100,000 matches and counts the rest, up to 20,000 are selected at once, and only those on screen are highlighted. Replacing works out the new revision on a thread and asks with the number; the answer makes it one step. The clipboard takes 64 MB. Sorting and other work on all lines at once stops at 512 MB and says so.)*
 - [ ] Test IME composition, dead keys, proportional fallback glyphs, tab stops, Unicode case expansion and rectangular edits across short lines. Ensure focused dialog fields receive their own shortcuts.
+  *(Done, except for how proportional fallback glyphs look in a rectangle, which is open: columns are counted by the width class of a character. Composition and dead keys are in `input` since M2. A letter whose other case the encoding lacks stays, and the status bar says how many.)*
 
 **Exit check.** Reproduce each row of the table with keyboard-only tests. Apply a rectangular numbered insert, edit repeated matches, undo and compare the resulting bytes. Find a match that starts in one page and ends in the next.
+
+**Measured in the virtual machine, 28 December 2026.** In 252 MB of text with 4.2 million matches, counting them takes 0.4 s, and replacing them all 1.6 s until the question, with 26 MB of memory in use afterwards. The first window comes 4 ms later than in M4 (118 and 114 ms, 90 starts each in turns), which is less than the spread of the runs.
+
+**State of the exit check.** Fourteen live suites pass in the virtual machine, 427 checks, with 144 unit tests.
+
+- **Rows of the table.** The suite `text` does each with the keyboard only, through shortcuts or by walking the menu, compares all of the text and undoes it. It also changes a shortcut in `ox.ini`.
+- **Rectangle and repeated matches.** `column` fills five lines, one empty and one short, with numbers from 8, edits three repeated words at once, and compares the saved bytes after each and after undo.
+- **Pages.** `search` finds matches over the edges of pages and of the parts that are read, and stops a search in a file of 2 TiB. Unit tests move a match over every edge in three encodings.
+
+Open: opening a real web link was not tested, as that starts a browser; only that other links are refused. The sound of the new dialogs in Narrator, fallback glyphs in rectangles and a real Japanese input method are for the check by hand. The dialogs stay light when Windows is dark.
 
 ### M6 — Complete the hex workflow
 

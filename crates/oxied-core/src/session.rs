@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use crate::editor::{Look, Show, View};
 use crate::encoding::Encoding;
 use crate::hex::Format;
+use crate::languages::LANGUAGES;
 use crate::recovery::{bytes_path, path_bytes};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +73,13 @@ impl Session {
                 u8::from(look.overwrite[0]),
                 u8::from(look.overwrite[1]),
             ));
+            let language = LANGUAGES.get(look.language).map_or("", |one| one.name);
+            let locked = u8::from(look.locked);
+            out.push_str(&format!("locked={locked}\nlanguage={language}\n"));
+            if !look.marks.is_empty() {
+                let marks: Vec<String> = look.marks.iter().map(u64::to_string).collect();
+                out.push_str(&format!("marks={}\n", marks.join(" ")));
+            }
         }
         out
     }
@@ -149,6 +157,17 @@ fn look<'a>(find: &impl Fn(&str) -> Option<&'a str>) -> Option<Look> {
             group: choice("group", Format::GROUPS, format.group),
         },
         overwrite: pair::<u8>(find("overwrite")?)?.map(|n| n != 0),
+        locked: on("locked"),
+        language: LANGUAGES
+            .iter()
+            .position(|one| find("language") == Some(one.name))
+            .unwrap_or(0),
+        marks: {
+            let marks = find("marks").unwrap_or_default().split(' ');
+            let mut marks: Vec<u64> = marks.filter_map(|at| at.parse().ok()).collect();
+            marks.sort_unstable();
+            marks
+        },
     })
 }
 
@@ -171,6 +190,9 @@ mod tests {
             linked: false,
             format: Format { row: 24, group: 4 },
             overwrite: [true, false],
+            locked: true,
+            language: 3,
+            marks: vec![4, 1 << 40],
         };
         let tab = |key, untitled, path: &str, look| Entry {
             key,

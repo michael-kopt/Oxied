@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use crate::added::Added;
 use crate::encoding::Encoding;
+use crate::ops::Sel;
 use crate::pages::{Bytes, Miss, Originals, PAGE, Pager};
 use crate::pieces::{ADDED, ORIGINAL, Piece, Pieces};
 use crate::recovery::Log;
@@ -150,6 +151,24 @@ fn hull(mut len: u64, changes: &[Change]) -> (u64, u64) {
     (low, tail)
 }
 
+/// Two steps as one, if every change goes on where one of the first stopped.
+/// Both are from the end to the start.
+fn join_all(first: &[Change], next: &[Change]) -> Option<Vec<Change>> {
+    if first.len() != next.len() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(first.len());
+    // What the changes before a place moved it by.
+    let mut by = 0i64;
+    for (old, new) in first.iter().zip(next).rev() {
+        let at = new.at.checked_add_signed(-by)?;
+        out.push(old.join(Change { at, ..*new })?);
+        by += old.inserted as i64 - old.removed as i64;
+    }
+    out.reverse();
+    Some(out)
+}
+
 fn length(pieces: &[Piece]) -> u64 {
     pieces.iter().map(|piece| piece.len).sum()
 }
@@ -165,6 +184,8 @@ struct Step {
     marks: (Marks, Marks),
     /// Before and after a conversion.
     readings: Option<(Reading, Reading)>,
+    /// All selections before and after it, if there were several.
+    sels: Option<[Arc<[Sel]>; 2]>,
 }
 
 pub struct Document {
@@ -438,6 +459,30 @@ impl Document {
         Ok(changes)
     }
 
+    /// Puts pieces of the store in the place of ranges, as one step. They are
+    /// in order and do not overlap.
+    pub fn replace(
+        &mut self,
+        edits: Vec<(Range<u64>, Vec<Piece>)>,
+        kind: Kind,
+        marks: (Marks, Marks),
+    ) -> Vec<Change> {
+        let mut pieces = self.pieces.clone();
+        let mut changes = Vec::with_capacity(edits.len());
+        for (range, parts) in edits.into_iter().rev() {
+            changes.push(Change {
+                at: range.start,
+                removed: range.end - range.start,
+                inserted: length(&parts),
+            });
+            pieces = pieces.replace(range, &parts);
+        }
+        if !changes.is_empty() {
+            self.step(pieces, &changes, kind, marks, None);
+        }
+        changes
+    }
+
     /// Puts pieces of the store in the place of a range, which are read in
     /// another way from now on. This is a step of its own.
     pub fn convert(
@@ -491,15 +536,16 @@ impl Document {
         let inserted = pieces.parts(at..pieces.len() - tail);
         if self.open
             && kind != Kind::Alone
-            && let (Some(last), [change]) = (self.steps.last_mut(), changes)
+            && let Some(last) = self.steps.last_mut()
             && last.kind == kind
-            && let [old] = &mut last.changes[..]
-            && let Some(both) = old.join(*change)
+            && let Some(both) = join_all(&last.changes, changes)
         {
-            *old = both;
-            last.at = both.at;
-            last.removed = self.before.parts(both.at..both.at + both.removed);
-            last.inserted = pieces.parts(both.at..both.at + both.inserted);
+            // Of both steps; what is spliced below is only the new one.
+            let (from, tail) = hull(self.before.len(), &both);
+            last.changes = both;
+            last.at = from;
+            last.removed = self.before.parts(from..self.before.len() - tail);
+            last.inserted = pieces.parts(from..pieces.len() - tail);
             last.marks.1 = marks.1;
             self.splice(at, length(&removed), &inserted);
             return;
@@ -512,11 +558,30 @@ impl Document {
             kind,
             marks,
             readings,
+            sels: None,
         });
         self.at += 1;
         self.open = true;
         self.before = self.pieces.clone();
         self.splice(at, length(&removed), &inserted);
+    }
+
+    /// Notes the selections before and after the last step.
+    pub fn keep_sels(&mut self, before: Arc<[Sel]>, after: Arc<[Sel]>) {
+        if let Some(step) = self.at.checked_sub(1).and_then(|at| self.steps.get_mut(at)) {
+            let before = step.sels.take().map_or(before, |[first, _]| first);
+            step.sels = Some([before, after]);
+        }
+    }
+
+    /// The selections that undoing or redoing brings back.
+    pub fn sels(&self) -> [Option<Arc<[Sel]>>; 2] {
+        let back = self.at.checked_sub(1).and_then(|at| self.steps.get(at));
+        let on = self.steps.get(self.at);
+        [
+            back.and_then(|step| Some(step.sels.as_ref()?[0].clone())),
+            on.and_then(|step| Some(step.sels.as_ref()?[1].clone())),
+        ]
     }
 
     /// Takes the last step back. Returns what changed, and where the caret

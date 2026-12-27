@@ -2,7 +2,7 @@ OXIED
 
 A text and hex editor for files of any size, for Windows 11 on x64
 processors. This is an early build: it shows files as text and hex, edits
-and saves them, but it cannot search yet.
+and saves them, and searches in text.
 
 
 VIEWS
@@ -36,6 +36,52 @@ here. If one is writing to it already, the program offers to copy it.
 
 When another program changes an open file, the program offers to read it
 again. Until then it shows nothing of the new content.
+
+TEXT COMMANDS
+
+The Edit menu has commands for whole lines, letters, blanks and comments. They
+work on what is selected. With nothing selected, sorting, removing lines and
+the blank operations take the whole file, the others the line of the caret;
+joining then takes the next line, too, and changing case needs a selection.
+Sorting takes up to 512 MB at once. Tab with several lines selected indents
+them, Shift+Tab takes that back.
+
+A comment has the signs of the language that is chosen in the Language menu;
+the name of the file chooses it at first. JSON and plain text have none.
+Ctrl+Enter completes a word from others near the caret.
+
+Read-Only locks one tab. It does not change the file.
+
+What you copy in Oxied is kept for Edit > Clipboard History until the program
+ends: up to 30 copies and 16 MB, never in a file. Settings > Keep Clipboard
+History switches that off and forgets them.
+
+COLUMNS AND SEVERAL SELECTIONS
+
+Hold Alt and drag, or hold Alt+Shift and press the arrow keys, to select a
+rectangle, also over lines that are shorter. What you type goes into every
+row. Alt+C puts in the same text everywhere, or numbers that count up. Paste
+Special > As a Column puts copied lines below each other.
+
+Multi-select Next adds the next place with the same text to the selection,
+Multi-select All every one, up to 20,000. Ctrl+click adds a caret. Undo the
+Latest Added Multi-Select takes only the selection back, Ctrl+Z only edits.
+Esc leaves one caret.
+
+SEARCH
+
+Ctrl+F finds and Ctrl+H replaces, in the selection, the document or all open
+tabs. Replace All counts first and asks, and Ctrl+Z takes all of it back at
+once. A search that was stopped or failed says that it is not complete. The
+list shows the first 100,000 matches and counts the rest.
+
+Regular expressions are those of Rust's regex library, without look-around and
+references back to a group. ^ and $ are the start and end of a line; $1 or
+${name} in the replacement is a part of the match. A match can be up to 64 KB
+long. If an expression could match more, the program says so, and a place with
+a longer match stops the search with a message.
+
+Ctrl+F2 sets a bookmark, F2 goes to the next one.
 
 ENCODINGS AND LINE ENDINGS
 
@@ -106,6 +152,13 @@ SETTINGS
 They are in %APPDATA%\Oxied\ox.ini, or in a file ox.ini beside ox.exe if
 there is one. keep_after_ms is how long a change may wait before it is kept,
 ansi the number of the code page that ANSI means.
+
+Settings > Edit Settings and Shortcuts opens the file and adds a line for each
+shortcut. Remove the # before a line and change the keys, for example
+
+    key.duplicate_line=Ctrl+Alt+D
+
+Save it and start Oxied again. Nothing after the = means no shortcut.
 
 START
 

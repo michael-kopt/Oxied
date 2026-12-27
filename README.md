@@ -2,7 +2,7 @@
 
 A native text and hex editor for files of any size, written in Rust. Windows 11 (x64) first, macOS later.
 
-**Early development.** It shows files of any size as text, as hex or both side by side, and goes to any offset or line at once. Bytes and text can be edited with undo and saved, and tabs with unsaved changes are there again after a restart or a crash. There is no search yet. [Oxied-Implementation-Plan.md](Oxied-Implementation-Plan.md) has the goals and the order of work.
+**Early development.** It shows files of any size as text, as hex or both side by side, and goes to any offset or line at once. Bytes and text can be edited with undo and saved, and tabs with unsaved changes are there again after a restart or a crash. It has the text commands of Notepad++'s Edit menu, column editing, and search and replace with regular expressions. The hex tools come next. [Oxied-Implementation-Plan.md](Oxied-Implementation-Plan.md) has the goals and the order of work.
 
 ## Build
 

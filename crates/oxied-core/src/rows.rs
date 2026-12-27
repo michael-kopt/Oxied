@@ -12,6 +12,7 @@ pub const MAX_ROW: usize = 4096;
 /// How far back the start of a line is looked for.
 const MAX_LINE: u64 = 64 * 1024;
 pub const TAB: usize = 4;
+pub const TABS: [usize; 3] = [2, 4, 8];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
@@ -111,9 +112,20 @@ pub struct Layout {
     pub start: u64,
     /// `Some` when lines wrap at this many columns.
     pub wrap: Option<usize>,
+    /// Columns from one tab stop to the next.
+    pub tab: usize,
 }
 
 impl Layout {
+    pub fn plain(encoding: Encoding, start: u64) -> Self {
+        Self {
+            encoding,
+            start,
+            wrap: None,
+            tab: TAB,
+        }
+    }
+
     fn columns(self) -> usize {
         self.wrap
             .map_or(MAX_ROW, |columns| columns.clamp(8, MAX_ROW))
@@ -195,7 +207,7 @@ impl Layout {
                 _ => {}
             }
             let wide = if c == '\t' {
-                (TAB - column % TAB).min((columns - column).max(1))
+                (self.tab - column % self.tab).min((columns - column).max(1))
             } else {
                 width(c)
             };
@@ -235,7 +247,7 @@ impl Layout {
 
     /// Start of the line that has `pos`. `false` when it is further back than
     /// this looks; the offset is then of no use.
-    fn line_start(self, bytes: &dyn Bytes, pos: u64) -> Result<(u64, bool), Miss> {
+    pub fn line_start(self, bytes: &dyn Bytes, pos: u64) -> Result<(u64, bool), Miss> {
         let unit = self.encoding.unit();
         let low = self.align(pos.saturating_sub(MAX_LINE));
         let mut high = pos;
@@ -490,6 +502,7 @@ mod tests {
             encoding,
             start,
             wrap,
+            tab: TAB,
         }
     }
 

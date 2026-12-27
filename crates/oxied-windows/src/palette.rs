@@ -36,6 +36,9 @@ pub struct Palette {
     pub accent: COLORREF,
     /// Text on the accent, for a selection.
     pub selected: COLORREF,
+    /// The ground of a match, and the text on it.
+    pub found: COLORREF,
+    pub found_text: COLORREF,
 }
 
 impl Palette {
@@ -52,6 +55,8 @@ impl Palette {
                 line: system(COLOR_BTNTEXT),
                 accent: system(COLOR_HIGHLIGHT),
                 selected: system(COLOR_HIGHLIGHTTEXT),
+                found: system(COLOR_WINDOWTEXT),
+                found_text: system(COLOR_WINDOW),
             }
         } else if windows_is_dark() {
             Self::from_colors(Kind::Dark, &theme::DARK)
@@ -71,6 +76,8 @@ impl Palette {
             line: from_rgb(colors.line),
             accent: from_rgb(colors.accent),
             selected: from_rgb(colors.selected),
+            found: from_rgb(colors.found),
+            found_text: from_rgb(colors.selected),
         }
     }
 

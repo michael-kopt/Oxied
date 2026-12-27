@@ -8,29 +8,6 @@ Assert-TestPath $Root
 $fx = Join-Path $Root 'encoding-fixture'
 Remove-Item $fx -Recurse -Force -ErrorAction SilentlyContinue; [void][IO.Directory]::CreateDirectory($fx)
 $old = "$fx\old.txt"; $text = "$fx\text.txt"; $mixed = "$fx\mixed.txt"; $big = "$fx\big.txt"; $bad = "$fx\bad.txt"
-Add-Type @'
-using System; using System.Text; using System.Runtime.InteropServices;
-public static class M {
-    [DllImport("user32.dll")] static extern IntPtr GetMenu(IntPtr h);
-    [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr m);
-    [DllImport("user32.dll")] static extern IntPtr GetSubMenu(IntPtr m, int at);
-    [DllImport("user32.dll")] static extern uint GetMenuState(IntPtr m, uint id, uint flags);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetMenuStringW(IntPtr m, uint at, StringBuilder text, int size, uint flags);
-    // All entries under a path like "Encoding/Character Sets", checked ones with a star.
-    public static string[] Items(IntPtr window, string path) {
-        var menu = GetMenu(window);
-        foreach (var name in path.Split('/')) {
-            var found = IntPtr.Zero;
-            for (int i = 0; i < GetMenuItemCount(menu); i++) if (Name(menu, i) == name) found = GetSubMenu(menu, i);
-            menu = found;
-        }
-        var all = new string[Math.Max(0, GetMenuItemCount(menu))];
-        for (int i = 0; i < all.Length; i++) all[i] = ((GetMenuState(menu, (uint)i, 0x400) & 8) != 0 && GetSubMenu(menu, i) == IntPtr.Zero ? "*" : "") + Name(menu, i);
-        return all;
-    }
-    static string Name(IntPtr menu, int at) { var text = new StringBuilder(200); GetMenuStringW(menu, (uint)at, text, 200, 0x400); return text.ToString().Replace("&", ""); }
-}
-'@
 function Bytes([string]$path) { [Convert]::ToHexString([IO.File]::ReadAllBytes($path)) }
 function Hex([byte[]]$bytes) { [Convert]::ToHexString($bytes) }
 function First { ((ViewText $textView) -split "`n")[0].Trim() }

@@ -9,6 +9,7 @@ mod app;
 mod chrome;
 mod clipboard;
 #[cfg(windows)]
+mod dialog;
 mod draw;
 #[cfg(windows)]
 mod file_dialog;
@@ -23,6 +24,7 @@ mod instance;
 mod menu_bar;
 #[cfg(windows)]
 mod palette;
+mod panel;
 #[cfg(windows)]
 mod timing;
 #[cfg(windows)]
