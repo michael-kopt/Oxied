@@ -40,7 +40,8 @@ macro_rules! tuning {
 
 tuning! {
     "Display": [
-        window_width "window_width": i32 = 1200, 200, 20_000, 1, "Size of the window at the start, at 96 DPI";
+        maximized "window_maximized": u32 = 1, 0, 1, 1, "Open the window maximized";
+        window_width "window_width": i32 = 1200, 200, 20_000, 1, "Size of the window when it is not maximized, at 96 DPI";
         window_height "window_height": i32 = 760, 150, 20_000, 1, "Its height";
         margin "margin_px": u32 = 8, 0, 100, 1, "Space around the content of a view";
         hex_gap "hex_gap": usize = 2, 1, 16, 1, "Characters between the columns of the hex view";

@@ -9,7 +9,7 @@ $fx = Join-Path $Root 'views-fixture'; Remove-Item $fx -Recurse -Force -ErrorAct
 [void][IO.Directory]::CreateDirectory($fx)
 $text = "$fx\lines.txt"; $wide = "$fx\wide.txt"; $old = "$fx\old.txt"; $utf16 = "$fx\utf16.txt"
 [IO.File]::WriteAllText($text, (-join (1..500 | ForEach-Object { "line $_`r`n" })))
-[IO.File]::WriteAllText($wide, ('word ' * 100) + "`nπ and 漢字 and 😀.`n")
+[IO.File]::WriteAllText($wide, ('word ' * 1000) + "`nπ and 漢字 and 😀.`n")
 [IO.File]::WriteAllBytes($old, [byte[]](0xCF, 0xF0, 0xE8, 0x0A))
 [IO.File]::WriteAllText($utf16, "Grüße`nline two`n", [Text.Encoding]::Unicode)
 function Line { (AtCaret $textView 'Line').Trim() }

@@ -266,6 +266,8 @@ for example D:\Tools\Oxied, and start ox.exe, or give it files to open:
 
     ox.exe notes.txt data.bin
 
+Its window opens maximized. window_maximized=0 in ox.ini switches that off.
+
 If the program is running already, they open in its window. You can also drop
 files on it. "Show Oxied in Open with" in the settings adds it to that menu of
 Explorer for all files. It does not become the program that opens them by itself.

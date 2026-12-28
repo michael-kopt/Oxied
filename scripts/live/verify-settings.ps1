@@ -6,6 +6,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'guard.ps1'); Assert-TestPath $Root
 . (Join-Path $PSScriptRoot 'common.ps1')
 $fx = Join-Path $Root 'settings'; Remove-Item $fx -Recurse -Force -ErrorAction SilentlyContinue; [void][IO.Directory]::CreateDirectory($fx)
+Add-Type 'using System;using System.Runtime.InteropServices;public static class Big{[DllImport("user32.dll")]public static extern bool IsZoomed(IntPtr h);}'
 function State { "$(Title) # $((Status) -join ' | ')" }
 # What is shown over a tab while the mouse is on it.
 function Over([int]$index) {
@@ -31,8 +32,11 @@ function SumOf($image, [Drawing.Rectangle]$area) {
     $part = $image.Clone($area, $image.PixelFormat); $stream = [IO.MemoryStream]::new(); $part.Save($stream, [Drawing.Imaging.ImageFormat]::Bmp); $part.Dispose()
     [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream.ToArray()))
 }
-# The lower part of the window without the status bar: only text.
-function Sum([string]$name) { $i = Picture $name; SumOf $i ([Drawing.Rectangle]::new(10, [int]($i.Height * 0.11), $i.Width - 60, [int]($i.Height * 0.7))); $i.Dispose() }
+# The upper part of the text view, without its scroll bars.
+function Sum([string]$name) {
+    $i = Picture $name; $r = [W+RECT]::new(); [void][W]::GetWindowRect($main, [ref]$r); $v = [W+RECT]::new(); [void][W]::GetWindowRect($textView, [ref]$v)
+    SumOf $i ([Drawing.Rectangle]::new($v.L - $r.L, $v.T - $r.T, $v.R - $v.L - 40, [int](($v.B - $v.T) * 0.8))); $i.Dispose()
+}
 function TabWidth([int]$index) { [void][W]::SetThreadDpiAwarenessContext(-4); [int][Acc]::Place($tabStrip, $index + 1)[2] }
 function TabSum([int]$index) {
     $i = Picture 'settings-tab'; $r = [W+RECT]::new(); [void][W]::GetWindowRect($main, [ref]$r); $at = [Acc]::Place($tabStrip, $index + 1)
@@ -46,6 +50,7 @@ $normal = Join-Path $TestData 'Oxied'
 try {
     $deep = "$fx\a folder & more\$('long' * 20)"; [void][IO.Directory]::CreateDirectory($deep); $file = "$deep\file.abc"; [IO.File]::WriteAllText($file, '{"a": 1234567890}')
     Launch $file; [void](WaitOpened 'file.abc'); Chord 0x11 0x4E; [void](WaitFor { (TabNames).Count -eq 2 })
+    Check 'the window opens maximized' ([Big]::IsZoomed($main)) ''; (Picture 'settings-maximized').Dispose()
     $seen = Over 0; Check 'the full path is shown over a tab' (($seen -replace '[\r\n]' -replace '  ', ' ') -eq ($file -replace '& ')) $seen
     if ($tip -ne 0) { (Picture 'settings-tip' $tip).Dispose() }
     $seen = Over 1; Check 'and the name of a file that is not saved yet' ($seen -eq 'new 1') $seen
@@ -84,7 +89,7 @@ try {
     Options '%g'; Check 'and those by type again' ((TabSum 0) -eq $first) ''; $ini = IniOf $normal
 
     # A change by hand while the program runs stays when it writes the file.
-    [IO.File]::WriteAllText("$normal\ox.ini", ($ini -replace "font_size=10", "font_size=16") + "window_width=700`nfiles.json=.abc`nhistory_items=1`nbytes_per_row=8`ndark.ground=#102030`n")
+    [IO.File]::WriteAllText("$normal\ox.ini", ($ini -replace "font_size=10", "font_size=16") + "window_maximized=0`nwindow_width=700`nfiles.json=.abc`nhistory_items=1`nbytes_per_row=8`ndark.ground=#102030`n")
     Options '%h'; Options '%h'; $now = IniOf $normal
     Check 'what the user writes into ox.ini stays' ($now -match '(?m)^window_width=700' -and $now -match '(?m)^clipboard_history=1') $now
     $code = Quit; Check 'it closes cleanly' ($code -eq 0) "exit=$code"

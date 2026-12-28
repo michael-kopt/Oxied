@@ -1,5 +1,5 @@
 # Draws the program's icon, crates\oxied-windows\assets\ox.ico: a dark tile with
-# a teal ring and a white cross, read as "Ox" or as the "0x" of a hex number.
+# a ring in the orange of rust and a white cross, read as "Ox" or as the "0x" of a hex number.
 # Every size is drawn on its own, so the small ones stay simple and sharp.
 # Usage: .\scripts\make-icon.ps1 [-Preview <file.png>]
 param([string]$Preview)
@@ -28,7 +28,7 @@ function Draw([int]$size) {
 
     # The letters.
     $wide = if ($small) { 32 } else { 26 }
-    $g.DrawEllipse([Drawing.Pen]::new((Color '#00C2C2'), $wide), 38, 62, 84, 132)
+    $g.DrawEllipse([Drawing.Pen]::new((Color '#C8551B'), $wide), 38, 62, 84, 132)
     $pen = [Drawing.Pen]::new((Color '#FFFFFF'), $wide); $pen.StartCap = $pen.EndCap = 'Round'
     $g.DrawLine($pen, 156, 118, 214, 192); $g.DrawLine($pen, 214, 118, 156, 192)
     $g.Dispose()

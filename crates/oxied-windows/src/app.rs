@@ -57,13 +57,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MB_ICONERROR, MB_OK, MENU_ITEM_FLAGS, MF_BYCOMMAND, MF_CHECKED, MF_ENABLED, MF_GRAYED,
     MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, MessageBoxW, MoveWindow,
     NONCLIENTMETRICSW, PostMessageW, PostQuitMessage, RegisterClassExW, SPI_GETNONCLIENTMETRICS,
-    SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TPM_BOTTOMALIGN, TPM_RETURNCMD,
-    TrackPopupMenu, TranslateAcceleratorW, TranslateMessage, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP,
-    WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES,
-    WM_ERASEBKGND, WM_INITMENUPOPUP, WM_KEYDOWN, WM_NCDESTROY, WM_NOTIFY, WM_QUERYENDSESSION,
-    WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER,
-    WNDCLASSEXW, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
+    SW_SHOWMAXIMIZED, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW,
+    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
+    TPM_BOTTOMALIGN, TPM_RETURNCMD, TrackPopupMenu, TranslateAcceleratorW, TranslateMessage,
+    WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_COPYDATA,
+    WM_DESTROY, WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_INITMENUPOPUP, WM_KEYDOWN,
+    WM_NCDESTROY, WM_NOTIFY, WM_QUERYENDSESSION, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE,
+    WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER, WNDCLASSEXW, WS_CLIPCHILDREN,
+    WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, Result, w};
 
@@ -729,8 +730,12 @@ impl App {
 
     fn start(&self, paths: &[PathBuf], note: Option<&str>) {
         self.layout();
+        let how = match tuning::get().maximized {
+            0 => SW_SHOWNORMAL,
+            _ => SW_SHOWMAXIMIZED,
+        };
         // SAFETY: shows our own window.
-        let _ = unsafe { ShowWindow(self.hwnd, SW_SHOWNORMAL) };
+        let _ = unsafe { ShowWindow(self.hwnd, how) };
         timing::since_launch("window");
         self.restore();
         if paths.is_empty() {

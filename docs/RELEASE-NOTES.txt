@@ -1,3 +1,9 @@
+OXIED 1.0.1
+
+- Opens maximized. When it is made smaller, it has the size in ox.ini, where
+  window_maximized=0 switches this off
+- A new icon: the O has the color of rust
+
 OXIED 1.0.0
 
 The first release.

@@ -440,7 +440,9 @@ All 22 suites pass in the virtual machine, 641 checks, with 177 unit tests and t
 - [x] Choose the font from a list of installed fonts with characters of one width, as DirectWrite says. It changes at once.
 - [x] Icons on tabs as in Ferrum Navigator: none, by type (its part of the font Phosphor Fill, and its kinds of files), or those of Windows. The last ones are looked up by a thread of their own.
 
-All 23 suites pass in the virtual machine with 1.0.0, 677 checks, with 193 unit tests and the package. The speed was not measured again.
+1.0.1 opens maximized (`window_maximized` in `ox.ini`), and the O of its icon is orange like rust.
+
+All 23 suites pass in the virtual machine with 1.0.1, 678 checks, with 193 unit tests and the package. The speed was not measured again.
 
 ## 4. Native macOS release — M8
 

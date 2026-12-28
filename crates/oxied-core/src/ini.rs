@@ -76,7 +76,7 @@ const HEADER: &str = "\
 ";
 
 /// What version 1.0.0 wrote between its lines.
-const OLD: [&str; 15] = [
+const OLD: [&str; 16] = [
     "Settings of Oxied. Changes count from the next start.",
     "Columns between tab stops (1 to 16)",
     "The font of the views, with characters of one width, and its size in points",
@@ -92,6 +92,8 @@ const OLD: [&str; 15] = [
     "Copying and filling",
     "Input",
     "The theme: 0 as Windows is set, 1 light, 2 dark",
+    // And 1.0.0 with sections.
+    "Size of the window at the start, at 96 DPI (200 to 20000)",
 ];
 
 static SHORTCUTS: OnceLock<Vec<(String, String)>> = OnceLock::new();

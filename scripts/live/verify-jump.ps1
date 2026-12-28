@@ -51,7 +51,9 @@ try {
     }
     GoTo '100000000'; Chord 0x12 0x5A
     Check 'and when it wraps' (WaitFor { (AtCaret $textView 'Word').Trim() -ceq '000000005F5E100' }) "'$(AtCaret $textView 'Word')'"
-    Check 'in rows that fit the window' (((Pattern $textView).GetVisibleRanges()[0].GetText(-1)).Length -lt 20000) 'too long'
+    # No character is narrower than 5 pixels, and no row lower than 10.
+    $v = [W+RECT]::new(); [void][W]::GetWindowRect($textView, [ref]$v); $most = ($v.R - $v.L) / 5 * ($v.B - $v.T) / 10; $long = (Pattern $textView).GetVisibleRanges()[0].GetText(-1).Length
+    Check 'in rows that fit the window' ($long -lt $most) "$long characters, not under $most"
     (Picture 'jump-line').Dispose()
     $code = Quit; Check 'it closes cleanly' ($code -eq 0) "exit=$code"
 
