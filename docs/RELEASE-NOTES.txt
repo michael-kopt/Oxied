@@ -1,6 +1,6 @@
-OXIED 0.1.0
+OXIED 1.0.0
 
-An early build. Not for daily use: keep copies of files that matter.
+The first release.
 
 - Opens files from the command line, Explorer, the file dialog and by dropping
 - Shows files of any size as text, hex or both, one tab per file
@@ -21,12 +21,16 @@ An early build. Not for daily use: keep copies of files that matter.
   files; characters can be typed into the hex view
 - Shows the bytes at the caret as numbers and characters in both byte orders
 - Compares two files or tabs, and computes checksums
-- Shortcuts that can be changed; a clipboard history that is never stored
+- A window for the settings; ox.ini has every other value, the colors, the
+  names of files for each language and the shortcuts
+- Can be portable, with settings and changes beside ox.exe
+- A clipboard history that is never stored
 - Saves through a checked new file, or writes changed bytes in place
 - Opens the same tabs again, with changes that were not saved, also after a
   crash; undo starts anew then
 - Notices when another program changes an open file
-- Tabs can be moved, pinned and renamed; a menu closes several at once
+- Tabs can be moved, pinned and renamed, and show the full path; a menu closes
+  several at once
 - Colors for ten languages; marks for what is not saved and for bad characters
 - Light, Dark or as Windows, in all windows; contrast themes are respected
 - Can be shown in "Open with" of Explorer, if you want
@@ -34,5 +38,8 @@ An early build. Not for daily use: keep copies of files that matter.
 What it cannot do:
 - Undo does not reach back before the last start.
 - Files on network drives were not tested.
-- Matches of more than 64 KB are not found.
-- In text, a line of more than 4,096 characters continues on the next row.
+- It was tested in a virtual machine with Windows 11, not yet with Narrator,
+  an input method for East Asian languages or several displays.
+- Matches of more than 64 KB are not found (longest_match_kb in ox.ini).
+- In text, a line of more than 4,096 characters continues on the next row
+  (row_characters in ox.ini).

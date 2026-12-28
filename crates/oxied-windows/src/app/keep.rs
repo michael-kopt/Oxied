@@ -924,19 +924,6 @@ impl App {
             self.say(&format!("{} was not written: {error}", path.display()));
         }
     }
-
-    pub(super) fn toggle_session(&self) {
-        let on = !self.settings.borrow().session;
-        self.settings.borrow_mut().session = on;
-        self.save_settings();
-        self.say(if on {
-            "From the next start on, Oxied opens the same tabs again and keeps changes that are \
-             not saved."
-        } else {
-            "From the next start on, Oxied begins without tabs and asks before changes are lost. \
-             Changes that are kept now stay where they are until you close their tabs."
-        });
-    }
 }
 
 pub fn start_recorder(

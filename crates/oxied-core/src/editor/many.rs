@@ -4,12 +4,6 @@
 use super::*;
 use crate::ops::Sel;
 
-/// More carets than anybody can follow; every key moves all of them.
-pub const MOST: usize = 20_000;
-
-/// Steps to the next word at most; a longer one takes several key presses.
-const FAR: usize = 4096;
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Class {
     Break,
@@ -207,7 +201,9 @@ impl Editor {
         let (row, column) = &mut rect.to;
         match to {
             Move::Left | Move::WordLeft => *column = column.saturating_sub(1),
-            Move::Right | Move::WordRight => *column = (*column + 1).min(crate::rows::MAX_ROW),
+            Move::Right | Move::WordRight => {
+                *column = (*column + 1).min(tuning::get().row_characters)
+            }
             Move::Up => *row = self.step(view, *row, -1)?,
             Move::Down => *row = self.step(view, *row, 1)?,
             Move::PageUp => *row = self.step(view, *row, -page)?,
@@ -232,8 +228,11 @@ impl Editor {
         };
         let (mut all, mut at) = (Vec::new(), first);
         loop {
-            if all.len() == MOST {
-                self.note = Some(format!("A rectangle has at most {MOST} rows"));
+            if all.len() == tuning::get().most_selections {
+                self.note = Some(format!(
+                    "A rectangle has at most {} rows",
+                    tuning::get().most_selections
+                ));
                 return Ok(());
             }
             let row = layout.row(&self.doc, at)?;
@@ -639,7 +638,7 @@ impl Editor {
     pub(super) fn word_right(&self) -> Result<u64, Miss> {
         let (layout, len) = (self.layout(), self.len());
         let (mut at, mut last) = (self.place.caret, None);
-        for _ in 0..FAR {
+        for _ in 0..tuning::get().word_steps {
             if at >= len {
                 break;
             }
@@ -660,7 +659,7 @@ impl Editor {
     pub(super) fn word_left(&self) -> Result<u64, Miss> {
         let layout = self.layout();
         let (mut at, mut last) = (self.place.caret, None);
-        for _ in 0..FAR {
+        for _ in 0..tuning::get().word_steps {
             if at <= self.start {
                 break;
             }
@@ -731,10 +730,9 @@ impl Editor {
     /// The words near the caret that start as the one before it does, the
     /// nearest first, and that start.
     pub fn completions(&self) -> (String, Vec<String>) {
-        const NEAR: u64 = 256 * 1024;
-        const MOST_WORDS: usize = 24;
+        let near = tuning::get().completion;
         let caret = self.place.caret;
-        let low = caret.saturating_sub(NEAR).max(self.start);
+        let low = caret.saturating_sub(near).max(self.start);
         let low = self.layout().character(&self.doc, low).unwrap_or(low);
         // Only what is in memory; nobody waits for a word.
         let read = |mut from: u64, to: u64| {
@@ -748,7 +746,7 @@ impl Editor {
         };
         let before = read(low, caret);
         let mut after = String::new();
-        let mut size = NEAR;
+        let mut size = near;
         while after.is_empty() && size > 256 {
             let end = (caret + size).min(self.len());
             if let Ok(bytes) = self.doc.read(caret, (end - caret) as usize) {
@@ -772,7 +770,7 @@ impl Editor {
                 && !found.iter().any(|other| other == candidate)
             {
                 found.push(candidate.to_string());
-                if found.len() == MOST_WORDS {
+                if found.len() == tuning::get().completion_words {
                     break;
                 }
             }

@@ -8,6 +8,7 @@ use oxied_core::editor::Job;
 use oxied_core::find::{Finder, Hit, Mode, Query, Template, Text};
 use oxied_core::ops::{Op, Setup as Reading};
 use oxied_core::source::Progress;
+use oxied_core::tuning;
 use windows::Win32::UI::WindowsAndMessaging::{IDCANCEL, IDOK, IsWindow};
 
 use super::*;
@@ -33,11 +34,6 @@ const BYTES: u16 = 115;
 
 const HOW_BYTES: &str = "48 8B ?? 00, where ? is any digit. A \"text\" stands for its bytes in \
                          UTF-8, LE\"text\" and BE\"text\" for those in UTF-16.";
-
-/// Results that are listed; more are only counted.
-const MOST_LISTED: usize = 100_000;
-/// Results that are handed over at once.
-const BATCH: usize = 500;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Scope {
@@ -103,12 +99,11 @@ fn plural(count: u64, one: &str, many: &str) -> String {
 
 /// What is selected, as something to look for: bytes in the hex view.
 fn selected(editor: &Editor) -> Option<(String, Mode)> {
-    const MOST: u64 = 64;
     if editor.focus() == View::Text || editor.in_characters() {
         return Some((editor.selected_text()?, Mode::Plain));
     }
     let range = editor.selection();
-    if range.is_empty() || range.end - range.start > MOST {
+    if range.is_empty() || range.end - range.start > tuning::get().taken_over {
         return None;
     }
     Some((hex::digits(&editor.selected().ok()?), Mode::Bytes))
@@ -503,7 +498,7 @@ impl App {
         // Not more than a few batches wait for the window.
         let (sent, taken) = mpsc::sync_channel::<()>(4);
         self.search_flow.replace(Some(taken));
-        let most = if list { MOST_LISTED } else { 0 };
+        let most = if list { tuning::get().most_listed } else { 0 };
         let work = move || {
             let (mut count, mut files, mut listed) = (0, 0, 0);
             let mut hits = Vec::new();
@@ -521,7 +516,7 @@ impl App {
                     if let Some(hit) = hit {
                         hits.push((index, hit));
                     }
-                    if hits.len() < BATCH {
+                    if hits.len() < tuning::get().found_batch {
                         return true;
                     }
                     listed += hits.len();
@@ -619,8 +614,8 @@ impl App {
         if let Err(why) = end {
             message = format!("Not complete, {message} so far. {why}");
         }
-        if self.search.list.get() && count > MOST_LISTED as u64 {
-            let most = text::group_digits(MOST_LISTED as u64);
+        if self.search.list.get() && count > tuning::get().most_listed as u64 {
+            let most = text::group_digits(tuning::get().most_listed as u64);
             message += &format!("; the first {most} are listed");
         }
         match self.search.absent.get() {

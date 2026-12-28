@@ -58,7 +58,7 @@ try {
         } finally { Set-WinUserLanguageList $languages -Force -WarningAction SilentlyContinue }
     }
     Check 'the title has a mark' ((Title) -eq '*text.txt - Oxied') "'$(Title)'"
-    [void]$p.CloseMainWindow(); Answer 'y'
+    [void][W]::PostMessage($main, 0x10, 0, 0); Answer 'y'
     Check 'it closes when changes may go' ($p.WaitForExit(5000) -and $p.ExitCode -eq 0) 'still open'
 
     Launch '--no-session', $old, $empty
@@ -68,7 +68,7 @@ try {
     Check 'a character that the encoding lacks is refused' ((WaitFor { (Status)[2] -match 'U\+6F22' }) -and (Title) -eq 'old.txt - Oxied') "status='$((Status) -join '|')'"
     Keys '€'; Chord @() 0x77
     $all = Everything; Check 'only what was typed is encoded' ($all -eq '80 CF F0 81 0D 0A') "'$all'"
-    [void]$p.CloseMainWindow(); Answer 'y'
+    [void][W]::PostMessage($main, 0x10, 0, 0); Answer 'y'
     Check 'it closes after that' ($p.WaitForExit(5000) -and $p.ExitCode -eq 0) 'still open'
 } catch { Check 'the script ran to its end' $false "$_ at line $($_.InvocationInfo.ScriptLineNumber)" }
 finally { if ($p -and -not $p.HasExited) { $p.Kill(); $p.WaitForExit() } }

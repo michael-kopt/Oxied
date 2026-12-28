@@ -16,10 +16,7 @@ use crate::encoding::Encoding;
 use crate::metrics;
 use crate::pages::Host;
 use crate::source::Source;
-
-pub const BLOCK: usize = 1024 * 1024;
-/// How often progress is told.
-const TELL: Duration = Duration::from_millis(100);
+use crate::tuning;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Found {
@@ -104,8 +101,12 @@ impl State {
         let mut new = Vec::new();
         while left > 0 {
             // A little more than usual is no reason for another block.
-            let most = 2 * BLOCK as u64;
-            let len = if left <= most { left } else { BLOCK as u64 };
+            let most = 2 * tuning::get().line_block as u64;
+            let len = if left <= most {
+                left
+            } else {
+                tuning::get().line_block as u64
+            };
             new.push(Block {
                 len: len as u32,
                 breaks: UNKNOWN,
@@ -368,7 +369,7 @@ fn read(
 }
 
 fn serve(shared: &Shared, host: &Host) {
-    let mut buf = Vec::with_capacity(BLOCK + 2);
+    let mut buf = Vec::with_capacity(tuning::get().line_block + 2);
     let started = Instant::now();
     let mut told = started;
     let mut first = true;
@@ -394,7 +395,7 @@ fn serve(shared: &Shared, host: &Host) {
         });
         let (index, start, count) = match hole {
             Some((Some(index), start)) => (Some(index), start, state.blocks[index].len as usize),
-            _ if !state.done() => (None, state.covered, BLOCK),
+            _ if !state.done() => (None, state.covered, tuning::get().line_block),
             _ => (None, 0, 0),
         };
         if count == 0 || state.error.is_some() {
@@ -444,7 +445,7 @@ fn serve(shared: &Shared, host: &Host) {
             metrics::log(format_args!("lines ms={ms:.0} bytes={at}"));
         }
         drop(state);
-        if done || told.elapsed() >= TELL {
+        if done || told.elapsed() >= Duration::from_millis(tuning::get().lines_tell) {
             told = Instant::now();
             (host.wake)();
         }
@@ -600,12 +601,12 @@ mod tests {
 
     #[test]
     fn a_line_break_across_two_blocks_counts_once() {
-        let mut bytes = vec![b'x'; 2 * BLOCK + 10];
-        bytes[BLOCK - 1] = b'\r';
-        bytes[BLOCK] = b'\n';
-        bytes[2 * BLOCK - 1] = b'\r';
+        let mut bytes = vec![b'x'; 2 * tuning::get().line_block + 10];
+        bytes[tuning::get().line_block - 1] = b'\r';
+        bytes[tuning::get().line_block] = b'\n';
+        bytes[2 * tuning::get().line_block - 1] = b'\r';
         let rig = rig(bytes, Encoding::Windows1252);
-        let block = BLOCK as u64;
+        let block = tuning::get().line_block as u64;
         assert_eq!(rig.line(block - 1), 1);
         assert_eq!(rig.line(block), 1);
         assert_eq!(rig.line(block + 1), 2);
@@ -617,16 +618,19 @@ mod tests {
 
     #[test]
     fn the_kinds_of_line_breaks_are_known() {
-        let mut bytes = vec![b'x'; BLOCK + 10];
-        (bytes[BLOCK - 1], bytes[BLOCK]) = (b'\r', b'\n');
+        let mut bytes = vec![b'x'; tuning::get().line_block + 10];
+        (
+            bytes[tuning::get().line_block - 1],
+            bytes[tuning::get().line_block],
+        ) = (b'\r', b'\n');
         for (last, want) in [
             (b'x', [true, false, false]),
             (b'\n', [true, true, false]),
             (b'\r', [true, false, true]),
         ] {
-            bytes[BLOCK + 9] = last;
+            bytes[tuning::get().line_block + 9] = last;
             let rig = rig(bytes.clone(), Encoding::Utf8);
-            assert_eq!(rig.line(BLOCK as u64 + 8), 2);
+            assert_eq!(rig.line(tuning::get().line_block as u64 + 8), 2);
             assert_eq!(rig.wait(|i| i.settled().then(|| i.kinds())), want);
         }
     }
@@ -676,18 +680,20 @@ mod tests {
             seed as usize % limit.max(1)
         };
         for encoding in [Encoding::Utf8, Encoding::Utf16Le] {
-            let mut bytes: Vec<u8> = (0..3 * BLOCK).map(|_| b"a\r\n\0"[below(4)]).collect();
+            let mut bytes: Vec<u8> = (0..3 * tuning::get().line_block)
+                .map(|_| b"a\r\n\0"[below(4)])
+                .collect();
             let rig = rig(bytes.clone(), encoding);
             for round in 0..40 {
                 // At the edges of blocks more often than elsewhere.
-                let near = (below(4) * BLOCK + below(5)).saturating_sub(2);
+                let near = (below(4) * tuning::get().line_block + below(5)).saturating_sub(2);
                 let at = if round % 2 == 0 {
                     near
                 } else {
                     below(bytes.len())
                 };
                 let at = at.min(bytes.len());
-                let most = [3, 3, BLOCK + 9][below(3)];
+                let most = [3, 3, tuning::get().line_block + 9][below(3)];
                 let removed = below(most).min(bytes.len() - at);
                 let new: Vec<u8> = (0..below(most)).map(|_| b"b\r\n\0"[below(4)]).collect();
                 let change = Change {

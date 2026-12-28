@@ -1,8 +1,8 @@
 OXIED
 
 A text and hex editor for files of any size, for Windows 11 on x64
-processors. This is an early build: it shows files as text and hex, edits
-and saves them, searches in them and compares them.
+processors. It shows files as text and hex, edits and saves them, searches in
+them and compares them.
 
 
 VIEWS
@@ -34,8 +34,8 @@ lines near the ones you see, and lines of more than 32 KB have none.
 What is not saved yet has a line below it, bytes that are no characters have a
 box, and matches of a search have a frame.
 
-Settings > Theme chooses light or dark, or what Windows has. With a contrast
-theme all colors are those of Windows.
+The settings choose a light or a dark theme, or what Windows has. With a
+contrast theme all colors are those of Windows.
 
 EDITING
 
@@ -50,7 +50,7 @@ Tab or a click goes to the characters on the right of the hex view. What you
 type there is written in the encoding of the tab. Tab goes back.
 
 Before the first edit, a file of up to 64 MB is copied to a private file in
-%LOCALAPPDATA%\Oxied, which is gone when the changes are. A larger file is
+the data folder (see SETTINGS), which is gone when the changes are. A larger file is
 not copied; instead other programs cannot write to it while it is open
 here. If one is writing to it already, the program offers to copy it.
 
@@ -72,9 +72,10 @@ Ctrl+Enter completes a word from others near the caret.
 
 Read-Only locks one tab. It does not change the file.
 
-What you copy in Oxied is kept for Edit > Clipboard History until the program
-ends: up to 30 copies and 16 MB, never in a file. Settings > Keep Clipboard
-History switches that off and forgets them.
+What you copy in Oxied is kept until the program ends: up to 30 copies and
+16 MB, never in a file. Ctrl+Shift+H or Edit > Clipboard History shows them;
+Enter or a double click pastes one. The settings can switch that off, which
+forgets them.
 
 COLUMNS AND SEVERAL SELECTIONS
 
@@ -140,13 +141,13 @@ have, nothing is converted, and you are told what they are and where. Choosing
 a conversion again while one is running stops it.
 
 Convert Line Endings makes all of them the same. Otherwise they stay as they
-are, also when they are mixed. End with a Line Break When Saving adds one to a
-text that has none at the end.
+are, also when they are mixed. The settings can have a line break added on
+saving to a text that has none at the end.
 
 ANSI is the code page that Windows uses for older programs. If you need
-another one, choose it under Character Sets, and then Use the Current One as
-ANSI. A large conversion needs free space for the new content in
-%LOCALAPPDATA%\Oxied, twice with what is kept for a crash.
+another one, give its number in the settings, such as 1251. A large conversion
+needs free space for the new content in the data folder, twice with what is
+kept for a crash.
 
 SAVING
 
@@ -167,6 +168,8 @@ File > Save Selection As writes a part to another file, and File > Export
 Changes writes a list of the changes, as text.
 
 TABS
+
+The mouse over a tab shows the full path of its file.
 
 Pull a tab with the mouse to move it, or press Ctrl+Shift+Page Up or Down. A
 click with the right button opens its menu. The same commands are in the File,
@@ -198,36 +201,54 @@ IF SOMETHING WENT WRONG
   right one, File > Export Changes writes them to a text file.
 - If Oxied does not start any more, copy the folder
   %LOCALAPPDATA%\Oxied\session before you try anything else. The changes are
-  in it. This is also where they are when ox.exe is on a USB drive: they stay
-  on the PC, and do not travel with the program.
+  in it. If the program is portable, it is data\session beside ox.exe.
 
 Closing a tab without saving discards its changes for good. Otherwise nothing
 is thrown away, also when the file was changed, replaced or deleted meanwhile.
 If the program needs the old file and cannot find it, the tab says so, and
 File > Locate Original looks for it somewhere else.
 
-This is all in %LOCALAPPDATA%\Oxied\session, readable for your account and
+This is all in the folder session of the data folder, readable for your account and
 not encrypted. File > Kept Data shows how much it is. For files that must
 leave no traces there, start the program with
 
     ox.exe --no-session
 
-or switch off File > Keep Tabs and Changes, which counts from the next start.
-Then the program asks before changes are lost. While it runs, it can still
-have temporary files in %LOCALAPPDATA%\Oxied\edits.
+or switch off "Keep tabs and unsaved changes" in the settings, which counts
+from the next start. Then the program asks before changes are lost. While it
+runs, it can still have temporary files in the folder edits beside session.
 
 SETTINGS
 
-They are in %APPDATA%\Oxied\ox.ini, or in a file ox.ini beside ox.exe if
-there is one. keep_after_ms is how long a change may wait before it is kept,
-ansi the number of the code page that ANSI means.
+Settings > Settings has the usual ones in a window. They are in the file
+%APPDATA%\Oxied\ox.ini, and the data is in %LOCALAPPDATA%\Oxied.
 
-Settings > Edit Settings and Shortcuts opens the file and adds a line for each
-shortcut. Remove the # before a line and change the keys, for example
+Settings > All Settings and Shortcuts opens the file. It has a line for every
+value that Oxied works with: limits, sizes and times, the colors of both
+themes, the names of files for each language, and the shortcuts. Remove the #
+before a line and change what is after the =, for example
 
+    cache_mb=512
+    dark.ground=#101418
+    files.toml=.toml, cargo.lock
     key.duplicate_line=Ctrl+Alt+D
 
-Save it and start Oxied again. Nothing after the = means no shortcut.
+Save it and start Oxied again. The explanation before a number has its limits.
+Nothing after the = of a key means no shortcut. To get a usual value back, put
+the # before the line again.
+
+PORTABLE
+
+"Portable" in the settings puts ox.ini beside ox.exe. Tabs and changes that
+are not saved follow at the next start, into the folder data beside it. Then
+all of it goes where the program goes, such as on a USB drive, and nothing
+stays on the PC but the entry for "Open with", if you use that. The folder has
+to be one that you can write to. Switching it off brings everything back.
+
+An ox.ini that you put beside ox.exe by hand does the same, but leaves changes
+that are not saved where they were. A line data_folder= in it names another
+folder for the data, counted from that of the program. The data of a portable
+program is not encrypted either: whoever has the drive can read it.
 
 START
 
@@ -237,8 +258,8 @@ for example D:\Tools\Oxied, and start ox.exe, or give it files to open:
     ox.exe notes.txt data.bin
 
 If the program is running already, they open in its window. You can also drop
-files on it. Settings > Show in "Open with" of Explorer adds Oxied to that
-menu for all files. It does not become the program that opens them by itself.
+files on it. "Show Oxied in Open with" in the settings adds it to that menu of
+Explorer for all files. It does not become the program that opens them by itself.
 
 Administrator rights are not needed. To remove the program, switch off "Open
 with" in the settings if you used it, and delete that folder, %APPDATA%\Oxied

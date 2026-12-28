@@ -73,10 +73,10 @@ try {
     Check 'a character comes from its panel' ((Title) -match '^\*' -and (Everything) -match '"') (Line); BoxKeys $box '{ESC}'
     foreach ($i in 1..4) { if ((Title) -match '^\*') { Chord $Ctrl 0x5A } }
     Chord $Ctrl $HomeKey; Chord $Shift $End; [void](Copied); Chord @() $Down; Chord @() $HomeKey; Chord $Shift $End; [void](Copied); Chord $Ctrl $HomeKey
-    Menu 'Edit/Clipboard History'; $box = Box 'Clipboard History' 'OxiedPanel'; BoxKeys $box '{DOWN}{ENTER}'
+    Menu 'Edit/Clipboard History…'; $box = Box 'Clipboard History' 'OxiedPanel'; BoxKeys $box '{DOWN}{ENTER}'
     Check 'an older copy comes from the history' (Has ((, 'beta Twobeta Two' + $rest) -join $nl)) (Line); BoxKeys $box '{ESC}'; Chord $Ctrl 0x5A
-    Menu 'Settings/Keep Clipboard History'; Menu 'Edit/Clipboard History'
-    Check 'which can be off' ((Asked) -and (Question) -match 'history is off') 'no message'; Dismiss 0x0D; Menu 'Settings/Keep Clipboard History'
+    Options '%h'; Menu 'Edit/Clipboard History…'
+    Check 'which can be off' ((Asked) -and (Question) -match 'history is off') 'no message'; Dismiss 0x0D; Options '%h'
     Menu 'Edit/Read-Only'; Check 'a tab can be locked' (WaitFor { (Status)[7] -eq 'Locked' }) (Line)
     Chord $Ctrl $HomeKey; Keys 'x'; Chord $Ctrl 0x44; Check 'then nothing changes it' ((Title) -eq 'text.ps1 - Oxied' -and (Has ($lines -join $nl))) (Line)
     Menu 'Edit/Read-Only'; Chord $Ctrl $HomeKey; Keys 'x'; Check 'until it is unlocked' (WaitFor { (Title) -match '^\*' }) (Line); Chord $Ctrl 0x5A
@@ -90,7 +90,7 @@ try {
     Row 'line ends become spaces' $null { Menu "$b/EOL to Space" } "  a b   `tb`t   end"
     Row 'tabs become spaces' $null { Menu "$b/TAB to Space" } ('  a b  ', '    b   ', ' ', 'end')
     Row 'lines with only blanks go' $null { Menu 'Text/Line Operations/Remove Empty Lines with Blanks' } ('  a b  ', "`tb`t", 'end')
-    Menu 'Settings/Tab Width/8'; Row 'the width of tabs can be set' $null { Menu "$b/TAB to Space" } ('  a b  ', '        b       ', ' ', 'end')
+    Options '%t8'; Row 'the width of tabs can be set' $null { Menu "$b/TAB to Space" } ('  a b  ', '        b       ', ' ', 'end')
     $code = Quit; Check 'it closes cleanly' ($code -eq 0) "exit=$code"
 
     Launch $links; [void](WaitOpened 'links.txt'); Chord $Ctrl $HomeKey; Chord @() $Down; Chord $Shift $End; Menu 'Selection/On Selection/Open Link'
@@ -99,7 +99,7 @@ try {
     Check 'a missing file is told' (WaitFor { (Status)[2] -match 'There is no file' }) (Line)
     Chord $Ctrl $HomeKey; Chord $Shift $End; Menu 'Selection/On Selection/Open File'
     Check 'a selected name is opened' (WaitOpened 'other.txt') (Title)
-    Menu 'Settings/Indent with Spaces'; [void](WaitFor { Get-ChildItem $TestData -Recurse -Filter ox.ini })
+    Options '%s'; [void](WaitFor { Get-ChildItem $TestData -Recurse -Filter ox.ini })
     $code = Quit
     $ini = @(Get-ChildItem $TestData -Recurse -Filter ox.ini)[0].FullName; Add-Content $ini "key.reverse_lines=Ctrl+Alt+R`nkey.duplicate_line="
     Launch -Keep '--no-session', $links; [void](WaitOpened 'links.txt')

@@ -6,6 +6,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::{languages, theme, tuning};
+
 pub const FILE_NAME: &str = "ox.ini";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,8 +38,16 @@ pub struct Settings {
     /// What is copied is remembered until the program ends.
     pub history: bool,
     pub theme: Theme,
+    /// A font whose characters are all of one width, and its points.
+    pub font: String,
+    pub font_size: u32,
     text: String,
+    /// The values as they were read or written the last time.
+    known: Vec<(&'static str, String)>,
 }
+
+/// Columns between tab stops.
+pub const TABS: std::ops::RangeInclusive<usize> = 1..=16;
 
 const START: &str = "\
 # Settings of Oxied. Changes count from the next start.
@@ -51,7 +61,7 @@ copy_limit_mb=64
 auto_reload=0
 # Add a line break at the end when a text without one is saved
 final_newline=0
-# Columns between tab stops (2, 4 or 8)
+# Columns between tab stops (1 to 16)
 tab=4
 # Indent with spaces instead of tabs
 tab_spaces=0
@@ -59,6 +69,9 @@ tab_spaces=0
 clipboard_history=1
 # The theme: 0 as Windows is set, 1 light, 2 dark
 theme=0
+# The font of the views, with characters of one width, and its size in points
+font=Consolas
+font_size=10
 ";
 
 impl Default for Settings {
@@ -84,7 +97,7 @@ impl Settings {
             ansi: find("ansi").and_then(|page| page.try_into().ok()),
             tab: find("tab")
                 .and_then(|tab| usize::try_from(tab).ok())
-                .filter(|tab| crate::rows::TABS.contains(tab))
+                .filter(|tab| TABS.contains(tab))
                 .unwrap_or(crate::rows::TAB),
             tab_spaces: find("tab_spaces") == Some(1),
             history: find("clipboard_history") != Some(0),
@@ -93,8 +106,19 @@ impl Settings {
                 Some(2) => Theme::Dark,
                 _ => Theme::System,
             },
+            font: String::new(),
+            font_size: find("font_size").map_or(10, |size| size.clamp(5, 72) as u32),
             text: text.to_owned(),
+            known: Vec::new(),
         }
+        .with_font()
+    }
+
+    fn with_font(mut self) -> Self {
+        let font = self.find("font").filter(|font| !font.is_empty());
+        self.font = font.unwrap_or("Consolas").to_owned();
+        self.known = self.values();
+        self
     }
 
     /// The settings in a file, or the usual ones when there is none.
@@ -120,7 +144,7 @@ impl Settings {
     }
 
     /// Changes one line and leaves the others.
-    fn set(&mut self, key: &str, value: u64) {
+    pub fn set(&mut self, key: &str, value: impl std::fmt::Display) {
         let line = format!("{key}={value}");
         let mut lines: Vec<&str> = self.text.lines().collect();
         let is = |line: &&str| line.split_once('=').is_some_and(|(k, _)| k.trim() == key);
@@ -131,18 +155,74 @@ impl Settings {
         self.text = lines.join("\n") + "\n";
     }
 
+    /// Takes a line away.
+    pub fn remove(&mut self, key: &str) {
+        let is = |line: &&str| line.split_once('=').is_some_and(|(k, _)| k.trim() == key);
+        let kept: Vec<&str> = self.text.lines().filter(|line| !is(line)).collect();
+        self.text = kept.join("\n") + "\n";
+    }
+
+    /// Adds every value that is not in the text yet, as a line that changes
+    /// nothing.
+    pub fn complete(&mut self) {
+        let text = &self.text;
+        let has = |key: &str| {
+            let mut keys = text.lines().filter_map(|line| line.split_once('='));
+            keys.any(|(k, _)| k.trim_start_matches('#').trim() == key)
+        };
+        let more = [tuning::lines(has), theme::lines(has), languages::lines(has)].concat();
+        self.text += &more;
+    }
+
+    /// What is in the file now, as the user may have changed it since.
+    pub fn adopt(&mut self, path: &Path) {
+        if let Ok(text) = fs::read_to_string(path) {
+            self.text = text;
+        }
+    }
+
+    fn values(&self) -> Vec<(&'static str, String)> {
+        let on = |on: bool| u8::from(on).to_string();
+        vec![
+            ("session", on(self.session)),
+            ("auto_reload", on(self.auto_reload)),
+            ("final_newline", on(self.final_newline)),
+            ("tab", self.tab.to_string()),
+            ("tab_spaces", on(self.tab_spaces)),
+            ("clipboard_history", on(self.history)),
+            ("theme", (self.theme as u8).to_string()),
+            ("keep_after_ms", self.keep_after.as_millis().to_string()),
+            ("copy_limit_mb", (self.copy_limit >> 20).to_string()),
+            ("font", self.font.clone()),
+            ("font_size", self.font_size.to_string()),
+            (
+                "ansi",
+                self.ansi.map(|page| page.to_string()).unwrap_or_default(),
+            ),
+        ]
+    }
+
     /// The file is complete at any time, and the last one stays as `.bak`.
     pub fn save(&mut self, path: &Path) -> io::Result<()> {
-        self.set("session", u64::from(self.session));
-        self.set("auto_reload", u64::from(self.auto_reload));
-        self.set("final_newline", u64::from(self.final_newline));
-        self.set("tab", self.tab as u64);
-        self.set("tab_spaces", u64::from(self.tab_spaces));
-        self.set("clipboard_history", u64::from(self.history));
-        self.set("theme", self.theme as u64);
-        if let Some(page) = self.ansi {
-            self.set("ansi", page.into());
+        self.adopt(path);
+        self.write(path)
+    }
+
+    /// The same, but what is in the file is lost, except for its `.bak`.
+    pub fn write(&mut self, path: &Path) -> io::Result<()> {
+        let values = self.values();
+        for (at, (key, value)) in values.iter().enumerate() {
+            let same = self.known.get(at).is_some_and(|(_, old)| old == value);
+            if value.is_empty() {
+                if !same {
+                    self.remove(key);
+                }
+            } else if !same || self.find(key).is_none() {
+                self.set(key, value);
+            }
         }
+        self.known = values;
+        self.complete();
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder)?;
         }
@@ -175,12 +255,25 @@ mod tests {
         settings.auto_reload = true;
         settings.save(&path).unwrap();
         let text = fs::read_to_string(&path).unwrap();
+        let (first, rest) = text.split_once("\n\n").unwrap();
+        assert!(rest.contains("#cache_mb=128\n") && rest.contains("#dark.text=#FFFFFF\n"));
+        assert!(rest.contains("#files.toml=.toml\n"));
         assert_eq!(
-            text,
-            "# mine\nsession=0\ncopy_limit_mb=1\nfuture=x\nauto_reload=1\nfinal_newline=0\n\
-             tab=4\ntab_spaces=0\nclipboard_history=1\ntheme=0\n"
+            first,
+            "# mine\nsession = 0\ncopy_limit_mb=1\nfuture=x\nauto_reload=1\nfinal_newline=0\n\
+             tab=4\ntab_spaces=0\nclipboard_history=1\ntheme=0\nkeep_after_ms=1000\nfont=Consolas\nfont_size=10"
         );
         assert!(Settings::load(&path).auto_reload);
+        // Nothing is added again, and what is changed stays.
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(&path, text.replace("theme=0", "theme=2") + "cache_mb=9\n").unwrap();
+        settings.tab = 8;
+        settings.save(&path).unwrap();
+        settings.save(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("theme=2\n") && text.contains("\ntab=8\n"));
+        assert_eq!(text.matches("font=Consolas\n").count(), 1);
+        assert_eq!(text.matches("cache_mb").count(), 2);
         settings.append_once("#key.", "#key.a=b\nkey.c = d, e\n");
         settings.append_once("#key.", "twice\n");
         assert_eq!(
@@ -188,7 +281,12 @@ mod tests {
             (None, Some("d, e"))
         );
         settings.session = true;
+        settings.ansi = Some(1251);
         settings.save(&path).unwrap();
         assert!(Settings::load(&path).session);
+        assert_eq!(Settings::load(&path).ansi, Some(1251));
+        settings.ansi = None;
+        settings.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).ansi, None);
     }
 }

@@ -37,6 +37,7 @@ pub mod syntax;
 pub mod tabs;
 pub mod text;
 pub mod theme;
+pub mod tuning;
 
 /// Product name shown in window titles and dialogs.
 pub const APP_NAME: &str = "Oxied";

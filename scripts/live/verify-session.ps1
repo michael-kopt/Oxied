@@ -81,7 +81,7 @@ try {
     $code = Quit
     Launch '--no-session'; Chord 0x11 0x4E; Keys 'secret'; Start-Sleep 2
     Check 'without a session nothing is written' (-not (Test-Path $store)) 'there is a folder'
-    [void]$p.CloseMainWindow(); Check 'and closing asks' (Asked) 'not asked'; Answer 'y'; [void]$p.WaitForExit(5000)
+    [void][W]::PostMessage($main, 0x10, 0, 0); Check 'and closing asks' (Asked) 'not asked'; Answer 'y'; [void]$p.WaitForExit(5000)
 } catch { Check 'the script ran to its end' $false "$_ at line $($_.InvocationInfo.ScriptLineNumber)" }
 finally { if ($p -and -not $p.HasExited) { $p.Kill(); $p.WaitForExit() }; if ($lock) { $lock.Close() } }
 Remove-Item $fx, $TestData -Recurse -Force -ErrorAction SilentlyContinue

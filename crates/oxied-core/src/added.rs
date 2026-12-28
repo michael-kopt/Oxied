@@ -9,9 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::pages::PAGE;
-
-/// Kept in memory, at most.
-const KEEP: usize = 8 * 1024 * 1024;
+use crate::tuning;
 
 #[derive(Debug, Default)]
 struct Held {
@@ -95,7 +93,7 @@ impl Added {
         let mut held = self.lock();
         let start = held.base + held.memory.len() as u64;
         let total = held.memory.len() + bytes.len();
-        let (true, Some(folder)) = (total > KEEP, &self.folder) else {
+        let (true, Some(folder)) = (total > tuning::get().typed_memory, &self.folder) else {
             held.memory.extend_from_slice(bytes);
             return Ok(start);
         };
@@ -173,7 +171,7 @@ mod tests {
         let added = Added::new(Some(folder.clone()));
         let part = |i: usize| vec![i as u8; 3_000_001];
         let starts: Vec<u64> = (0..5).map(|i| added.append(&part(i)).unwrap()).collect();
-        assert!(added.lock().memory.len() <= KEEP);
+        assert!(added.lock().memory.len() <= tuning::get().typed_memory);
         assert_eq!(added.lock().base % PAGE as u64, 0);
         assert!(added.at_hand(0, 1).is_none());
         for (i, start) in starts.into_iter().enumerate() {

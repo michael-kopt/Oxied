@@ -310,7 +310,7 @@ impl FileSource {
             }
             None => (private_file(folders.private)?, None),
         };
-        let mut buf = vec![0; 1024 * 1024];
+        let mut buf = vec![0; crate::tuning::get().copy_block];
         let mut at = 0;
         while at < self.evidence.len {
             if progress.cancel.load(Ordering::Relaxed) {

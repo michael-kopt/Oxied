@@ -5,10 +5,12 @@ use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use oxied_core::APP_NAME;
+use oxied_core::recovery::{self, Store};
 use oxied_core::save::Files;
-use oxied_core::settings::FILE_NAME;
+use oxied_core::settings::{FILE_NAME, Settings};
 use oxied_core::source::FileId;
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Globalization::{
@@ -113,9 +115,152 @@ fn known(variable: &str) -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os(variable)?).join(APP_NAME))
 }
 
+/// Where this program keeps its data until it ends.
+static DATA: OnceLock<PathBuf> = OnceLock::new();
+
+/// In the settings: a folder for the data, from that of the program.
+const FOLDER: &str = "data_folder";
+/// In the settings: where the data was, until it is moved.
+const FROM: &str = "move_data_from";
+
+fn beside(name: &str) -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.with_file_name(name))
+}
+
+/// Whether the settings are beside the program.
+pub fn portable() -> bool {
+    beside(FILE_NAME).is_some_and(|path| path.exists())
+}
+
+pub fn data_folder() -> Option<PathBuf> {
+    DATA.get().cloned().or_else(|| known("LOCALAPPDATA"))
+}
+
+/// Finds the folder for the data. Moves what is kept there, when the user
+/// chose another one. Gives back what has to be told.
+pub fn start(settings: &mut Settings, may_move: bool) -> Option<String> {
+    let named = settings.find(FOLDER).filter(|name| !name.is_empty());
+    let new = match named {
+        Some(name) => beside(name)?,
+        None if portable() => beside("data")?,
+        None => known("LOCALAPPDATA")?,
+    };
+    let from = settings.find(FROM).filter(|from| !from.is_empty());
+    let Some(old) = from.filter(|_| may_move).map(PathBuf::from) else {
+        let _ = DATA.set(new);
+        return None;
+    };
+    match move_session(&old, &new) {
+        Ok(()) => {
+            settings.remove(FROM);
+            let _ = DATA.set(new);
+            let path = settings_file()?;
+            let saved = settings.write(&path);
+            saved
+                .err()
+                .map(|error| format!("{} was not written: {error}", path.display()))
+        }
+        Err(error) => {
+            let note = format!(
+                "The changes that are not saved are still in {}: {error}",
+                old.display()
+            );
+            let _ = DATA.set(old);
+            Some(note)
+        }
+    }
+}
+
+/// Whether a folder has tabs or changes that were kept.
+fn has_data(folder: &Path) -> bool {
+    let tabs = recovery::read_session(folder).is_some_and(|text| text.contains("[tab]"));
+    let other = |name: &std::ffi::OsStr| {
+        let name = name.to_string_lossy();
+        name != "in-use" && !name.starts_with("session.")
+    };
+    tabs || std::fs::read_dir(folder)
+        .is_ok_and(|entries| entries.flatten().any(|entry| other(&entry.file_name())))
+}
+
+/// Why a folder is not used for what comes from another one.
+fn taken(folder: &Path) -> String {
+    format!(
+        "there are other tabs or changes in {}. Close them first in the Oxied that has them",
+        folder.display()
+    )
+}
+
+fn move_session(old: &Path, new: &Path) -> io::Result<()> {
+    use std::fs;
+    let (from, to) = (old.join("session"), new.join("session"));
+    if from == to || !has_data(&from) {
+        return Ok(());
+    }
+    if has_data(&to) {
+        return Err(io::Error::other(taken(&to)));
+    }
+    // Fails while another window has it.
+    drop(Store::open(&from)?);
+    fs::create_dir_all(new)?;
+    if to.exists() {
+        fs::remove_dir_all(&to)?;
+    }
+    if fs::rename(&from, &to).is_ok() {
+        return Ok(());
+    }
+    // Another drive. The old one stays until the new one is complete.
+    let part = new.join("session.part");
+    if part.exists() {
+        fs::remove_dir_all(&part)?;
+    }
+    fs::create_dir_all(&part)?;
+    for entry in fs::read_dir(&from)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            let target = part.join(entry.file_name());
+            fs::copy(entry.path(), &target)?;
+            File::options().write(true).open(&target)?.sync_all()?;
+        }
+    }
+    fs::rename(&part, &to)?;
+    let _ = fs::remove_dir_all(&from);
+    Ok(())
+}
+
+/// Puts the settings beside the program or back into the folder of the user.
+/// The data follows at the next start.
+pub fn set_portable(on: bool, settings: &mut Settings) -> std::result::Result<PathBuf, String> {
+    let none = || "there is no folder for them".to_string();
+    let own = beside(FILE_NAME).ok_or_else(none)?;
+    let now = data_folder().ok_or_else(none)?;
+    let (file, data) = if on {
+        (own.clone(), beside("data").ok_or_else(none)?)
+    } else {
+        let file = known("APPDATA").ok_or_else(none)?.join(FILE_NAME);
+        (file, known("LOCALAPPDATA").ok_or_else(none)?)
+    };
+    if data != now && has_data(&data.join("session")) {
+        return Err(taken(&data.join("session")));
+    }
+    let fail = |error: io::Error| error.to_string();
+    std::fs::create_dir_all(&data).map_err(fail)?;
+    let mut new = settings.clone();
+    new.remove(FOLDER);
+    new.remove(FROM);
+    if data != now {
+        new.set(FROM, now.display());
+    }
+    new.write(&file).map_err(fail)?;
+    if !on {
+        std::fs::rename(&own, own.with_added_extension("bak")).map_err(fail)?;
+    }
+    *settings = new;
+    Ok(file)
+}
+
 /// For files that go when the program ends.
 pub fn private_folder() -> Option<PathBuf> {
-    Some(known("LOCALAPPDATA")?.join("edits"))
+    Some(data_folder()?.join("edits"))
 }
 
 /// The free space for them.
@@ -137,7 +282,7 @@ pub fn ansi_page() -> Option<u32> {
 
 /// For what has to be there after a crash.
 pub fn session_folder() -> Option<PathBuf> {
-    Some(known("LOCALAPPDATA")?.join("session"))
+    Some(data_folder()?.join("session"))
 }
 
 /// Beside the program, if there is one; that is for sticks and the like.
@@ -153,6 +298,32 @@ pub fn settings_file() -> Option<PathBuf> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn kept_changes_move_and_replace_none() {
+        let root = oxied_core::testing::temp_root().join("move");
+        let _ = fs::remove_dir_all(&root);
+        let (old, new) = (root.join("old"), root.join("new"));
+        move_session(&old, &new).unwrap();
+        assert!(!new.exists());
+        fs::create_dir_all(old.join("session")).unwrap();
+        fs::write(old.join("session").join("tabs"), "a").unwrap();
+        // While a window has it, it stays.
+        let open = Store::open(&old.join("session")).unwrap();
+        assert!(move_session(&old, &new).is_err());
+        drop(open);
+        fs::create_dir_all(new.join("session")).unwrap();
+        for name in ["in-use", "session.txt"] {
+            fs::write(new.join("session").join(name), "version=1\n").unwrap();
+        }
+        move_session(&old, &new).unwrap();
+        assert_eq!(fs::read(new.join("session").join("tabs")).unwrap(), b"a");
+        assert!(!old.join("session").exists());
+        fs::create_dir_all(old.join("session")).unwrap();
+        fs::write(old.join("session").join("tabs"), "b").unwrap();
+        assert!(move_session(&old, &new).is_err());
+        assert_eq!(fs::read(new.join("session").join("tabs")).unwrap(), b"a");
+    }
 
     #[test]
     fn a_file_is_replaced_while_it_is_open() {

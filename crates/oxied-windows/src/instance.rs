@@ -1,7 +1,7 @@
 //! One window has the session. A second start hands its files to it.
 
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WPARAM};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
@@ -17,18 +17,26 @@ const OPEN_FILES: usize = 0x4F78_6964;
 /// On the window that has the session.
 const MARK: PCWSTR = w!("OxiedSession");
 
-pub fn mark(hwnd: HWND) {
-    // SAFETY: our own window; the value is not used as a handle.
-    let _ = unsafe { SetPropW(hwnd, MARK, Some(HANDLE(std::ptr::dangling_mut()))) };
+/// Tells windows with other folders apart, such as that of a portable copy.
+fn sign(folder: &Path) -> isize {
+    let name = folder.to_string_lossy().to_lowercase();
+    oxied_core::digest::hash(0, name.as_bytes()) as isize | 1
 }
 
-fn find(class: PCWSTR) -> Option<HWND> {
+/// This window has the session in this folder.
+pub fn mark(hwnd: HWND, folder: &Path) {
+    let sign = HANDLE(sign(folder) as *mut _);
+    // SAFETY: our own window; the value is not used as a handle.
+    let _ = unsafe { SetPropW(hwnd, MARK, Some(sign)) };
+}
+
+fn find(class: PCWSTR, folder: &Path) -> Option<HWND> {
     let mut last = None;
     loop {
         // SAFETY: only looks for windows; both strings are static.
         unsafe {
             let hwnd = FindWindowExW(None, last, class, None).ok()?;
-            if !GetPropW(hwnd, MARK).is_invalid() {
+            if GetPropW(hwnd, MARK).0 as isize == sign(folder) {
                 return Some(hwnd);
             }
             last = Some(hwnd);
@@ -38,8 +46,8 @@ fn find(class: PCWSTR) -> Option<HWND> {
 
 /// Has the window with the session open these files and come to the front.
 /// `false` when there is none that answers.
-pub fn hand_over(class: PCWSTR, paths: &[PathBuf]) -> bool {
-    let Some(hwnd) = find(class) else {
+pub fn hand_over(class: PCWSTR, folder: &Path, paths: &[PathBuf]) -> bool {
+    let Some(hwnd) = find(class, folder) else {
         return false;
     };
     let mut names: Vec<u16> = Vec::new();

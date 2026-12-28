@@ -38,7 +38,7 @@ try {
     $all = Everything; Check 'the edited file has only old content' ($all -ceq "x$old") "length=$($all.Length) '$($all.Substring(0, 20))'"
     Chord 0x11 0x5A
     $all = Everything; Check 'and undo gives the old file' ($all -ceq $old) "length=$($all.Length)"
-    Chord 0x11 0x52; [void](WaitFor { (State) -eq '' }); Choose 161; [IO.File]::WriteAllText($text, $old); Chord 0x11 0x24
+    Chord 0x11 0x52; [void](WaitFor { (State) -eq '' }); Options '%r'; [IO.File]::WriteAllText($text, $old); Chord 0x11 0x24
     Check 'a file can be read again without asking' ((WaitFor { (First) -eq 'old 1' }) -and [W]::IsWindowEnabled($main)) "'$(First)'"
     Remove-Item $text
     Check 'a deleted file is still shown, and named so' ((WaitFor { (State) -eq 'Not on disk' }) -and (First) -eq 'old 1') "'$(State)' '$(First)'"

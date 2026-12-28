@@ -1,5 +1,7 @@
 //! What a row of the hex view shows.
 
+use crate::tuning;
+
 /// How many bytes a row has, and how many stand together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Format {
@@ -9,7 +11,15 @@ pub struct Format {
 
 impl Default for Format {
     fn default() -> Self {
-        Self { row: 16, group: 1 }
+        let (row, group) = (tuning::get().bytes_per_row, tuning::get().bytes_per_group);
+        Self {
+            row: if Self::ROWS.contains(&row) { row } else { 16 },
+            group: if Self::GROUPS.contains(&group) {
+                group
+            } else {
+                1
+            },
+        }
     }
 }
 

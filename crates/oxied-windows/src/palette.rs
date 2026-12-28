@@ -69,9 +69,15 @@ impl Palette {
                 syntax: None,
             }
         } else if theme == Theme::Dark || theme == Theme::System && windows_is_dark() {
-            Self::from_colors(Kind::Dark, &theme::DARK, &theme::DARK_SYNTAX)
+            {
+                let (colors, syntax) = &theme::get()[1];
+                Self::from_colors(Kind::Dark, colors, syntax)
+            }
         } else {
-            Self::from_colors(Kind::Light, &theme::LIGHT, &theme::LIGHT_SYNTAX)
+            {
+                let (colors, syntax) = &theme::get()[0];
+                Self::from_colors(Kind::Light, colors, syntax)
+            }
         }
     }
 

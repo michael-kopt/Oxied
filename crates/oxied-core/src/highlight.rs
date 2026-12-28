@@ -14,18 +14,7 @@ use crate::lines::breaks;
 use crate::pages::Host;
 use crate::source::Source;
 use crate::syntax::{self, Kind, Span, State};
-
-const BLOCK: usize = 64 * 1024;
-/// A state is noted about this often.
-const POINT: u64 = 32 * 1024;
-/// What is colored before and after the rows, so that scrolling has it.
-const MARGIN: u64 = 16 * 1024;
-/// A longer line stays plain.
-const MOST_LINE: usize = 32 * 1024;
-/// Above this, what a line starts in is guessed at first, ...
-const SOON: u64 = 1024 * 1024;
-/// ... and above this it is only guessed.
-const MOST: u64 = 64 * 1024 * 1024;
+use crate::tuning;
 
 pub type Color = (Range<u64>, Kind);
 
@@ -143,8 +132,9 @@ impl Highlighter {
         let len = inner.source.len();
         let near = range
             .start
-            .saturating_sub(MARGIN / 4)
-            .max(self.shared.start)..(range.end + MARGIN / 4).min(len);
+            .saturating_sub(tuning::get().colors_near / 4)
+            .max(self.shared.start)
+            ..(range.end + tuning::get().colors_near / 4).min(len);
         let covers = |found: &Found| {
             !found.stale && found.range.start <= near.start && found.range.end >= near.end
         };
@@ -181,8 +171,11 @@ fn serve(shared: &Shared, host: &Host) {
             }
         };
         let (source, revision) = (inner.source.clone(), inner.revision);
-        let from = range.start.saturating_sub(MARGIN).max(shared.start);
-        let range = from..(range.end + MARGIN).min(source.len());
+        let from = range
+            .start
+            .saturating_sub(tuning::get().colors_near)
+            .max(shared.start);
+        let range = from..(range.end + tuning::get().colors_near).min(source.len());
         let known = inner.points.partition_point(|&(at, _)| at <= from);
         let known = inner.points[known.saturating_sub(1)];
         drop(inner);
@@ -205,11 +198,11 @@ fn serve(shared: &Shared, host: &Host) {
             }
         };
         let far = from - known.0;
-        if far > SOON {
-            let near = (from.saturating_sub(MARGIN), State::Plain);
+        if far > tuning::get().colors_guess {
+            let near = (from.saturating_sub(tuning::get().colors_near), State::Plain);
             publish(work.run(near, false).unwrap_or_default());
         }
-        if far <= MOST
+        if far <= tuning::get().colors_exact
             && let Some(colors) = work.run(known, true)
         {
             publish(colors);
@@ -243,7 +236,7 @@ impl Work<'_> {
         while at < self.range.end {
             let old = buf.len();
             let next = at + old as u64;
-            let count = (len - next).min(BLOCK as u64) as usize;
+            let count = (len - next).min(tuning::get().colors_block as u64) as usize;
             buf.resize(old + count, 0);
             match self.source.read_at(next, &mut buf[old..]) {
                 Ok(n) if n == count => {}
@@ -263,7 +256,7 @@ impl Work<'_> {
             for stop in ends {
                 let line = &buf[done..stop];
                 let start = at + done as u64;
-                if !plain && line.len() <= MOST_LINE {
+                if !plain && line.len() <= tuning::get().colors_line {
                     decode_line(encoding, line, &mut chars, &mut places);
                     spans.clear();
                     state = syntax::line(self.shared.language, state, &chars, &mut spans);
@@ -278,7 +271,7 @@ impl Work<'_> {
                 plain = false;
                 done = stop;
                 let next = at + stop as u64;
-                if next >= noted + POINT && next < len {
+                if next >= noted + tuning::get().colors_point && next < len {
                     points.push((next, state));
                     noted = next;
                 }
@@ -289,7 +282,7 @@ impl Work<'_> {
             buf.drain(..done);
             at += done as u64;
             // The start of a line that is too long.
-            if buf.len() > MOST_LINE {
+            if buf.len() > tuning::get().colors_line {
                 let gone = buf.len() - buf.len() % unit - unit;
                 buf.drain(..gone);
                 at += gone as u64;
@@ -378,7 +371,7 @@ mod tests {
     fn a_comment_far_above_is_known() {
         // The guess comes first, and then what is right.
         let mut text = String::from("<!--\n");
-        while text.len() < 3 * SOON as usize {
+        while text.len() < 3 * tuning::get().colors_guess as usize {
             text += "one <b>\n";
         }
         let at = text.len() as u64;
@@ -408,9 +401,9 @@ mod tests {
 
     #[test]
     fn a_line_without_an_end_stays_plain() {
-        let mut text = vec![b'"'; 5 * BLOCK];
+        let mut text = vec![b'"'; 5 * tuning::get().colors_block];
         text.extend(b"\n[1]\n");
-        let at = 5 * BLOCK as u64;
+        let at = 5 * tuning::get().colors_block as u64;
         let (one, woken) = start(text, Encoding::Utf8, "JSON");
         until(
             &one,

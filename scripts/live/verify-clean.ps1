@@ -22,6 +22,7 @@ try {
     $info.Environment['PATH'] = "$env:SystemRoot\System32;$env:SystemRoot"
     $info.Environment['USERPROFILE'] = "$fx\profile"; $info.Environment['APPDATA'] = "$fx\roaming"; $info.Environment['LOCALAPPDATA'] = "$fx\local"; $info.Environment['TEMP'] = $info.Environment['TMP'] = "$fx\temp"
     $script:p = [Diagnostics.Process]::Start($info)
+    [void](WaitFor { $script:p.Refresh(); $script:p.HasExited -or $script:p.MainWindowHandle -ne 0 } 10000); Use-Window
     Check 'the window opens and shows the file' (WaitFor { (Title) -eq 'README.txt - Oxied' } 10000) "title='$(Title)'"
     Start-Sleep -Milliseconds 500; $p.Refresh()
     $modules = @($p.Modules | ForEach-Object FileName)

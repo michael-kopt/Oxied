@@ -8,10 +8,11 @@ use std::time::Duration;
 use oxied_core::compare::{self, Differences};
 use oxied_core::document::Snapshot;
 use oxied_core::editor::{Job, Mark};
-use oxied_core::ops::{MOST_FILLED, Op, Supply};
+use oxied_core::ops::{Op, Supply};
 use oxied_core::save::{self, Failure};
 use oxied_core::source::Progress;
 use oxied_core::sums::{self, Sums};
+use oxied_core::tuning;
 use oxied_core::{inspect, jump};
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -22,9 +23,6 @@ use super::menu::*;
 use super::*;
 use crate::dialog::{Kind, MESSAGE, Value, control};
 use crate::panel::{DELETED, Rows, Which};
-
-/// Differences that are listed; more are only counted.
-const MOST_LISTED: usize = 100_000;
 
 /// What a thread does now.
 struct Running {
@@ -344,8 +342,11 @@ impl App {
                 typed => jump::number(&typed.to_ascii_lowercase())
                     .map_err(|_| "How many bytes? 1234 or 0x4D2")?,
             };
-            if length == 0 || length > MOST_FILLED {
-                return Err(format!("From 1 byte to {}", text::length(MOST_FILLED)));
+            if length == 0 || length > tuning::get().most_filled {
+                return Err(format!(
+                    "From 1 byte to {}",
+                    text::length(tuning::get().most_filled)
+                ));
             }
             Ok(Supply::Fill(pattern, length))
         };
@@ -542,7 +543,6 @@ impl App {
 
     /// Asks with what to compare: another tab, or a file.
     fn compare(&self, editor: &Rc<RefCell<Editor>>) {
-        const MOST_TABS: usize = 30;
         let Some(id) = self.active_id() else { return };
         let others: Vec<(TabId, String)> = {
             let (tabs, editors) = (self.tabs.borrow(), self.editors.borrow());
@@ -552,7 +552,7 @@ impl App {
                 .filter(|tab| tab.id != id && editors.contains_key(&tab.id));
             others
                 .map(|tab| (tab.id, tab.title()))
-                .take(MOST_TABS)
+                .take(tuning::get().compare_tabs)
                 .collect()
         };
         let chosen = if others.is_empty() {
@@ -617,7 +617,7 @@ impl App {
         compared.lens[1] = two.len();
         let total = lens.min(compared.lens[1]);
         let started = self.start_tool("Comparing", total, move |progress| {
-            let found = compare::compare(&one, &*two, MOST_LISTED, progress);
+            let found = compare::compare(&one, &*two, tuning::get().most_listed, progress);
             Done::Compared(found.map_err(why))
         });
         if started {
@@ -637,7 +637,7 @@ impl App {
             let listed = if found.count > found.ranges.len() as u64 {
                 format!(
                     ", the first {} are listed",
-                    text::group_digits(MOST_LISTED as u64)
+                    text::group_digits(tuning::get().most_listed as u64)
                 )
             } else {
                 String::new()

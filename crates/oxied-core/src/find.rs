@@ -1,6 +1,6 @@
 //! Searches a file of any size, part by part. The parts overlap, so that a
 //! match on the edge of two is found. A regular expression sees at most
-//! [`LONGEST`] bytes of one match; a longer one is not found, and whoever
+//! `longest` bytes of one match; a longer one is not found, and whoever
 //! shows the result can say so, see [`Finder::bounded`].
 
 use std::io;
@@ -13,11 +13,9 @@ use crate::encoding::{Encoding, decode, encode};
 use crate::hex;
 use crate::rows::Layout;
 use crate::source::{Progress, Source};
+use crate::tuning;
 
 /// Read at once.
-const PART: usize = if cfg!(test) { 4096 } else { 1024 * 1024 };
-/// How long a match of a regular expression can be for sure.
-pub const LONGEST: usize = PART / 16;
 /// Before the place where a search starts, for `^`, `\b` and whole words.
 const BEFORE: u64 = 64;
 
@@ -326,8 +324,11 @@ impl Finder {
             })?;
         // What repeats without a limit can match any length.
         let bounded = query.mode == Mode::Regex
-            && regex_syntax::parse(&pattern)
-                .is_ok_and(|hir| hir.properties().maximum_len().is_none_or(|n| n > LONGEST));
+            && regex_syntax::parse(&pattern).is_ok_and(|hir| {
+                hir.properties()
+                    .maximum_len()
+                    .is_none_or(|n| n > tuning::get().longest_match)
+            });
         Ok(Self {
             regex,
             query: query.clone(),
@@ -341,7 +342,7 @@ impl Finder {
         if wants.iter().all(|want| want.mask == 0) {
             return Err("At least one digit has to be known".into());
         }
-        if wants.len() > LONGEST / 4 {
+        if wants.len() > tuning::get().longest_match / 4 {
             return Err("This is too long to look for".into());
         }
         let mut pattern = String::with_capacity(wants.len() * 4);
@@ -360,7 +361,7 @@ impl Finder {
         let regex = RegexBuilder::new(&pattern)
             .unicode(false)
             .dot_matches_new_line(true)
-            .size_limit(256 * 1024 * 1024)
+            .size_limit(tuning::get().regex_memory)
             .build()
             .map_err(|_| "This is too long to look for")?;
         Ok(Self {
@@ -389,7 +390,7 @@ impl Finder {
         &self.query
     }
 
-    /// Whether matches longer than [`LONGEST`] are possible and not found.
+    /// Whether matches longer than `longest` are possible and not found.
     pub fn bounded(&self) -> bool {
         self.bounded
     }
@@ -417,12 +418,12 @@ impl Finder {
         loop {
             let base = text.align(raw, from.saturating_sub(BEFORE).max(first))?;
             let most = limit.saturating_add(BEFORE).min(len);
-            let part = text.part(raw, base, (from + PART as u64).min(most))?;
+            let part = text.part(raw, base, (from + tuning::search_block() as u64).min(most))?;
             let whole = part.end >= most || part.end <= from;
             let sure = if whole {
                 part.end
             } else {
-                part.end - LONGEST as u64
+                part.end - tuning::get().longest_match as u64
             };
             let mut at = part.place(from);
             let next = loop {
@@ -439,7 +440,8 @@ impl Finder {
                         break Some(start);
                     }
                     return Err(io::Error::other(format!(
-                        "a match at offset {start} is longer than {LONGEST} bytes"
+                        "a match at offset {start} is longer than {} bytes",
+                        tuning::get().longest_match
                     )));
                 }
                 let again = hit.is_empty() && last == Some(start);
@@ -488,7 +490,7 @@ impl Finder {
     /// The last match in a range.
     pub fn last(&self, text: &Text<'_>, range: Range<u64>) -> io::Result<Option<Range<u64>>> {
         let mut high = range.end;
-        let mut size = PART as u64;
+        let mut size = tuning::search_block() as u64;
         while high > range.start {
             let low = high.saturating_sub(size).max(range.start);
             let low = text.align(self.raw.is_some(), low)?.max(range.start);
@@ -505,7 +507,7 @@ impl Finder {
                 return Ok(result);
             }
             high = low;
-            size = PART as u64 * 4;
+            size = tuning::search_block() as u64 * 4;
         }
         Ok(None)
     }
@@ -595,7 +597,7 @@ impl Lines<'_> {
     fn reach(&mut self, to: u64) -> io::Result<()> {
         let unit = self.text.encoding.unit();
         while self.at < to {
-            let end = to.min(self.at + PART as u64);
+            let end = to.min(self.at + tuning::search_block() as u64);
             let bytes = self.text.read(self.at..end)?;
             for place in (0..bytes.len()).step_by(unit) {
                 let value = self.text.encoding.unit_at(&bytes, place);
@@ -627,7 +629,6 @@ impl Finder {
         most: usize,
         mut found: impl FnMut(Option<Hit>) -> bool,
     ) -> io::Result<()> {
-        const AROUND: u64 = 256;
         let mut lines = Lines {
             text: *text,
             at: text.start,
@@ -649,9 +650,12 @@ impl Finder {
                 return Ok(found(Some(Hit { range, line, text })));
             }
             lines.reach(range.start)?;
-            let low = range.start.saturating_sub(AROUND).max(lines.start);
+            let low = range
+                .start
+                .saturating_sub(tuning::get().preview_bytes)
+                .max(lines.start);
             let low = text.align(false, low)?.max(lines.start);
-            let end = range.start.saturating_add(2 * AROUND);
+            let end = range.start.saturating_add(2 * tuning::get().preview_bytes);
             let shown = crate::encoding::text(text.encoding, &text.read(low..end)?);
             // A CR alone ends a line, too.
             let first = shown.split(['\r', '\n']).next().unwrap_or_default();
@@ -724,13 +728,15 @@ mod tests {
             let fill = encode(encoding, "ア").unwrap();
             for extra in 0..24 {
                 for mode in [Mode::Plain, Mode::Regex] {
-                    let mut bytes = fill.repeat((PART - 60) / fill.len() + extra);
+                    let mut bytes = fill.repeat((tuning::search_block() - 60) / fill.len() + extra);
                     let mut want = Vec::new();
                     for _ in 0..3 {
                         let at = bytes.len() as u64;
                         want.push(at..at + word.len() as u64);
                         bytes.extend(&word);
-                        bytes.extend(fill.repeat((PART - LONGEST) / fill.len()));
+                        bytes.extend(fill.repeat(
+                            (tuning::search_block() - tuning::get().longest_match) / fill.len(),
+                        ));
                     }
                     let found = all(encoding, &bytes, &query("her日本", mode));
                     assert_eq!(found, want, "{encoding:?} {extra}");
@@ -771,7 +777,7 @@ mod tests {
     fn a_list_has_the_lines_of_the_matches() {
         let bytes = [
             b"x\r\nax\r\r".to_vec(),
-            vec![b'-'; 2 * PART],
+            vec![b'-'; 2 * tuning::search_block()],
             b"\nx".to_vec(),
         ]
         .concat();
@@ -802,9 +808,9 @@ mod tests {
         // In no encoding do characters or their halves matter.
         for encoding in [Encoding::Utf8, Encoding::Utf16Le, Encoding::ShiftJis] {
             for extra in 0..6 {
-                let mut bytes = vec![0x81; PART - 3 + extra];
+                let mut bytes = vec![0x81; tuning::search_block() - 3 + extra];
                 bytes.extend([0x48, 0x8B, 0x0A, 0x00, 0x48, 0x8B, 0xFF, 0x00]);
-                let at = (PART - 3 + extra) as u64;
+                let at = (tuning::search_block() - 3 + extra) as u64;
                 let found = |text| all(encoding, &bytes, &query(text, Mode::Bytes));
                 assert_eq!(found("48 8B ?? 00"), [at..at + 4, at + 4..at + 8]);
                 assert_eq!(found("4? ?B 0A"), [at..at + 3]);
@@ -830,7 +836,7 @@ mod tests {
 
     #[test]
     fn a_match_that_is_too_long_is_an_error() {
-        let bytes = vec![b'a'; 3 * PART];
+        let bytes = vec![b'a'; 3 * tuning::search_block()];
         let (source, progress) = (Memory(bytes), Progress::default());
         let text = Text {
             source: &source,

@@ -269,7 +269,7 @@ The screenshot does not show what is inside the 16 groups. This is the content. 
 | Vietnamese | Windows-1258 |
 
 - [x] Do not use `GetACP` for the ANSI entry. The manifest taken from Ferrum Navigator sets the process code page to UTF-8, so `GetACP` returns 65001 and "ANSI" would mean UTF-8. Ask for the system locale's ANSI code page instead, and let the user choose one if that is UTF-8 as well.
-  *(Done: `GetLocaleInfoEx`. Character Sets > Use the Current One as ANSI, or `ansi=` in `ox.ini`, choose another. If the system names none that fits, it is Windows-1252.)*
+  *(Done: `GetLocaleInfoEx`. The settings window, or `ansi=` in `ox.ini`, choose another. If the system names none that fits, it is Windows-1252.)*
 - [x] Evaluate `encoding_rs` first. It follows the web standard: it lacks most OEM code pages, treats ISO 8859-1 as Windows-1252 and ISO 8859-9 as Windows-1254, and does not encode UTF-16. Fill the gaps with small own tables for single-byte encodings. Its license includes BSD-3-Clause, which Ferrum's `deny.toml` does not allow yet.
   *(Done. It has the seven encodings with pairs of bytes; the 41 single-byte ones are own tables in `codepages.rs`. A test compares 27 of them with Windows.)*
 - [x] Build a codec registry with canonical names, aliases, code-page IDs and read/write capabilities. Inventory gaps before choosing Rust libraries. Include fixtures for Windows-1251/1252, ISO-8859-14, Shift_JIS, GB18030, Big5 and EUC-KR. Verify the actual supported variants.
@@ -426,6 +426,17 @@ All 18 suites pass in the virtual machine, 537 checks, with 163 unit tests and t
 - **Before 1.0:** the scenario on a second Windows machine, Narrator, a real input method, two displays with different scaling, the speed on a real display, and a first run of the workflows on GitHub.
 
 All 22 suites pass in the virtual machine, 641 checks, with 177 unit tests and the package.
+
+### Settings and portable use — 1.0.0
+
+- [x] Show the full path over a tab, or the name when it has no file yet.
+- [x] Make the clipboard history easy to find: beside Paste, and with Ctrl+Shift+H.
+- [x] Move the settings from the menus into a window. The Settings menu has only this window and the way to `ox.ini`.
+- [x] Move the fixed values of the code into `ox.ini`. `tuning.rs` has all numbers in one table with usual value, limits and explanation, and the file gets a line for each that is commented out. Colors, font, and names of files per language are there, too. They count from the next start.
+  *(Not in there, because a change would make files unreadable or break the program: the format of the journals and its checksums, the size of a page in the cache, the tables of the character sets, and the measures of dialogs.)*
+- [x] Portable use: `ox.ini` beside `ox.exe` takes the data along, into `data` beside it. A box in the settings switches it. Changes that are not saved move at the next start, before anything reads them; if that fails, the old folder is used and the user is told. Two programs with different folders do not take each other's files.
+
+All 23 suites pass in the virtual machine with 1.0.0, 669 checks, with 185 unit tests and the package. The speed was not measured again.
 
 ## 4. Native macOS release — M8
 

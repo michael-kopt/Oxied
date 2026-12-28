@@ -7,9 +7,7 @@ use std::sync::atomic::Ordering;
 use sha2::Digest;
 
 use crate::source::{Progress, Source};
-
-/// Read at once.
-const PART: usize = 4 * 1024 * 1024;
+use crate::tuning;
 
 /// The names and the values, in lowercase digits as most programs show them.
 pub type Sums = Vec<(&'static str, String)>;
@@ -19,7 +17,7 @@ fn digits(bytes: &[u8]) -> String {
 }
 
 fn read(source: &dyn Source, at: u64, end: u64, bytes: &mut Vec<u8>) -> io::Result<()> {
-    bytes.resize((PART as u64).min(end - at) as usize, 0);
+    bytes.resize((tuning::get().sums_block as u64).min(end - at) as usize, 0);
     if source.read_at(at, bytes)? < bytes.len() {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
@@ -91,7 +89,9 @@ mod tests {
         // A million times the same letter, and then over several parts.
         let many = of(vec![b'a'; 1_000_000], 0..1_000_000);
         assert_eq!(many[2], "34aa973cd4c4daa4f61eeb2bdbad27316534016f");
-        let bytes: Vec<u8> = (0..PART * 2 + 5).map(|i| (i / 7) as u8).collect();
+        let bytes: Vec<u8> = (0..tuning::get().sums_block * 2 + 5)
+            .map(|i| (i / 7) as u8)
+            .collect();
         let mut whole = sha2::Sha256::new();
         whole.update(&bytes);
         let len = bytes.len() as u64;

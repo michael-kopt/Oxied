@@ -5,9 +5,7 @@ use std::ops::Range;
 use std::sync::atomic::Ordering;
 
 use crate::source::{Progress, Source};
-
-/// Read at once from each.
-const PART: usize = if cfg!(test) { 256 } else { 1024 * 1024 };
+use crate::tuning;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Differences {
@@ -48,7 +46,10 @@ pub fn compare(
             out.ranges.push(range);
         }
     };
-    let (mut a, mut b) = (vec![0; PART], vec![0; PART]);
+    let (mut a, mut b) = (
+        vec![0; tuning::get().compare_block],
+        vec![0; tuning::get().compare_block],
+    );
     // Where the range starts that is not over yet.
     let mut open: Option<u64> = None;
     let mut at = 0;
@@ -56,7 +57,7 @@ pub fn compare(
         if progress.cancel.load(Ordering::Relaxed) {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "it was stopped"));
         }
-        let count = (PART as u64).min(common - at) as usize;
+        let count = (tuning::get().compare_block as u64).min(common - at) as usize;
         let (a, b) = (&mut a[..count], &mut b[..count]);
         fill(one, at, a)?;
         fill(two, at, b)?;

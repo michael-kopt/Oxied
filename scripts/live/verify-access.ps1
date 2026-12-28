@@ -35,7 +35,7 @@ try {
     $a = "$fx\a.txt"; $b = "$fx\b.toml"; $c = "$fx\c.bin"; [IO.File]::WriteAllText($a, "first line`n`tsecond line`n"); [IO.File]::WriteAllText($b, "key = 1`n"); [IO.File]::WriteAllBytes($c, [byte[]](0..99))
     Launch $a, $b, $c; Check 'several files open in tabs' (WaitFor { (TabNames).Count -eq 3 -and "$(Status)" -notmatch 'Opening' }) "$(TabNames)"
     foreach ($i in 1..3) { if ((Title) -notmatch 'a.txt') { Chord $Ctrl 0x09; Start-Sleep -Milliseconds 200 } }
-    $q = Start-Process $Exe "`"$fx\a.txt`"" -PassThru -Environment @{ LOCALAPPDATA = $TestData; APPDATA = $TestData }; Check 'a second start uses this window' ($q.WaitForExit(5000) -and (WaitFor { (TabNames).Count -eq 3 -and (Title) -match 'a.txt' })) "$(TabNames)"
+    $q = Start-Process $Exe "`"$fx\a.txt`"" -PassThru -Environment @{ LOCALAPPDATA = $TestData; APPDATA = $TestData }; Check 'a second start uses this window' ($q.WaitForExit(5000) -and (WaitFor { (TabNames).Count -eq 3 -and (Title) -match 'a.txt' })) "exit=$($q.HasExited) $(TabNames) # $(Title)"
     # Screen readers.
     Check 'the views have names and are documents' ((Element $textView).Current.Name -eq 'Text view' -and (Element $hexView).Current.Name -eq 'Hex view' -and (Element $textView).Current.ControlType -eq [Windows.Automation.ControlType]::Document) "$((Element $textView).Current.ControlType.ProgrammaticName)"
     Check 'the text can be read' ((ViewText $textView) -match 'first line') (ViewText $textView)
@@ -53,10 +53,10 @@ try {
     PartMenu 2; Check 'a click on the offset asks where to go' (WaitFor { (Box 'Go to') -ne 0 }) (State); BoxKeys (Box 'Go to') '{ESC}'
 
     # Explorer, only when asked for.
-    Check 'nothing is in the registry before that' (-not (Test-Path $apps)) ''; Menu 'Settings/Show in "Open with" of Explorer'
+    Check 'nothing is in the registry before that' (-not (Test-Path $apps)) ''; Options '%o'
     $command = (Get-ItemProperty "$apps\shell\open\command" -ErrorAction Ignore).'(default)'; Check '"Open with" has the program' ($command -eq "`"$Exe`" `"%1`"" -and (Test-Path -LiteralPath 'HKCU:\Software\Classes\*\OpenWithList\ox.exe')) "$command"
-    Check 'and the menu a mark' (@([M]::Items($main, 'Settings')) -match '^\*Show in') "$([M]::Items($main, 'Settings'))"
-    Menu 'Settings/Show in "Open with" of Explorer'; Check 'it can be taken away without a trace' (-not (Test-Path $apps) -and -not (Test-Path -LiteralPath 'HKCU:\Software\Classes\*\OpenWithList\ox.exe')) ''
+    Menu 'Settings/Settings…'; [void](WaitFor { (Box 'Settings') -ne 0 }); Check 'and its box is checked' ([M]::On((Box 'Settings'), 123)) ''; BoxKeys (Box 'Settings') '{ESC}'
+    Options '%o'; Check 'it can be taken away without a trace' (-not (Test-Path $apps) -and -not (Test-Path -LiteralPath 'HKCU:\Software\Classes\*\OpenWithList\ox.exe')) ''
 
     # A contrast theme, also while the program runs.
     [Hc]::Set($old -bor 1); [void](WaitFor { [Hc]::Flags() -band 1 }); Start-Sleep 2; [void][W]::Front($main); foreach ($i in 1..3) { if ((Title) -notmatch 'b.toml') { Chord $Ctrl 0x09; Start-Sleep -Milliseconds 200 } }

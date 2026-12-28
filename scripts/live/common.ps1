@@ -20,6 +20,8 @@ public static class W {
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr h);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr h, System.Text.StringBuilder text, int size);
+    public static string TextOf(IntPtr h) { var text = new System.Text.StringBuilder(1000); GetWindowTextW(h, text, 1000); return text.ToString(); }
     [DllImport("user32.dll")] public static extern IntPtr GetLastActivePopup(IntPtr h);
     [DllImport("user32.dll")] public static extern bool RedrawWindow(IntPtr h, IntPtr area, IntPtr region, uint flags);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
@@ -77,7 +79,11 @@ public static class Acc {
         if (AccessibleObjectFromWindow(h, 0xFFFFFFFC, ref iid, out root) != 0) return new string[0];
         var rows = new System.Collections.Generic.List<string>();
         int count = Math.Min(200, (int)Get(root, "accChildCount") - 1);
-        for (int i = 1; i <= count; i++) rows.Add(((string)Get(root, "accName", i) ?? "") + " | " + ((string)Get(root, "accDescription", i) ?? ""));
+        for (int i = 1; i <= count; i++) {
+            // A list of one column has no description.
+            string more = ""; try { more = (string)Get(root, "accDescription", i) ?? ""; } catch (COMException) { } catch (TargetInvocationException) { }
+            rows.Add(((string)Get(root, "accName", i) ?? "") + " | " + more);
+        }
         return rows.ToArray();
     }
     // Where the entry with this number is on the screen: left, top, width, height.
@@ -109,6 +115,9 @@ public static class M {
         }
         return List(menu);
     }
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
+    // Whether a box in a dialog is checked.
+    public static bool On(IntPtr dialog, int id) { return SendMessageW(GetDlgItem(dialog, id), 0xF0, IntPtr.Zero, IntPtr.Zero) == (IntPtr)1; }
     [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
     // The entries of a menu that is open, whose window this is.
     public static string[] Open(IntPtr window) { return List(SendMessageW(window, 0x1E1, IntPtr.Zero, IntPtr.Zero)); }
@@ -162,7 +171,7 @@ function Launch([string[]]$paths, [switch]$Keep, [string]$Stage) {
 }
 # Closes it as a user would; the exit code, or 'killed'.
 function Quit {
-    [void]$script:p.CloseMainWindow()
+    [void][W]::PostMessage($script:main, 0x10, 0, 0)
     if ($script:p.WaitForExit(5000)) { return $script:p.ExitCode }
     $script:p.Kill(); $script:p.WaitForExit(); 'killed'
 }
@@ -170,7 +179,8 @@ function Quit {
 function Status { , [Acc]::Names($statusBar, 0) }
 function TabNames { , [Acc]::Names($tabStrip, 0) }
 function ActiveTab { [Acc]::Names($tabStrip, 2) }   # STATE_SYSTEM_SELECTED
-function Title { $script:p.Refresh(); $script:p.MainWindowTitle }
+# Not MainWindowTitle: .NET can take the shadow of a tooltip for the main window.
+function Title { [W]::TextOf($script:main) }
 # Waits until the file in the active tab is there, or could not be opened.
 function WaitOpened([string]$name) { WaitFor { (Title) -eq "$name - Oxied" -and "$(Status)" -notmatch '^(Opening|$)' } }
 
@@ -206,6 +216,13 @@ function Menu([string]$path) {
         $keys += if ($at -eq $path) { '{ENTER}' } else { '{RIGHT}' }
     }
     [Windows.Forms.SendKeys]::SendWait($keys); Start-Sleep -Milliseconds 200
+}
+# Changes settings in their window with these keys, such as '%s' for a box to
+# check, and confirms them.
+function Options([string]$keys) {
+    Menu 'Settings/Settings…'; if (-not (WaitFor { (Box 'Settings') -ne 0 })) { throw 'no settings' }
+    BoxKeys (Box 'Settings') $keys; BoxKeys (Box 'Settings') '{ENTER}'
+    if (-not (WaitFor { (Box 'Settings') -eq 0 })) { throw "the settings stay: $(BoxText (Box 'Settings'))" }
 }
 # Keys as SendKeys writes them, for the dialog or panel with this title.
 function Box([string]$title, [string]$class = '#32770') { [W]::FindNamed(0, 0, $class, $title) }

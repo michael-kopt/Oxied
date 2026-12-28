@@ -82,11 +82,11 @@ try {
     Chord $Ctrl $End; Check 'bytes that are no text have a box' (Has-Color 'invalid') (State); (Picture 'colors-invalid').Dispose(); [void](Quit)
 
     # The theme can be another than that of Windows.
-    Launch "$fx\a.toml"; [void](WaitOpened 'a.toml'); Menu 'Settings/Theme/Dark'
+    Launch "$fx\a.toml"; [void](WaitOpened 'a.toml'); Options '%d'
     Check 'Dark can be chosen' ((Has-Color 'variable' 'dark') -and (Has-Color 'string' 'dark')) (State); (Picture 'colors-dark').Dispose()
     [void](Quit); Launch -Keep; [void](WaitFor { (Title) -match 'a.toml' }); Check 'and stays after a restart' (Has-Color 'variable' 'dark') (State)
     Check 'ox.ini has it' ((Get-ChildItem $TestData -Recurse -Filter ox.ini | Get-Content -Raw) -match '(?m)^theme=2') ''
-    Menu 'Settings/Theme/Light'; Check 'Light, too' (Has-Color 'variable') (State); $code = Quit; Check 'it closes cleanly' ($code -eq 0) "exit=$code"
+    Options '%l'; Check 'Light, too' (Has-Color 'variable') (State); $code = Quit; Check 'it closes cleanly' ($code -eq 0) "exit=$code"
 } catch { Check 'the script ran to its end' $false "$_ at line $($_.InvocationInfo.ScriptLineNumber)"; try { (Picture 'colors-failed').Dispose() } catch {} }
 finally { if ($p -and -not $p.HasExited) { $p.Kill(); $p.WaitForExit() } }
 Remove-Item $fx, $TestData -Recurse -Force -ErrorAction SilentlyContinue

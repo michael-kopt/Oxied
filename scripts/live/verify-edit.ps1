@@ -39,7 +39,7 @@ try {
     Check 'nothing is left to save' (WaitFor { (Title) -eq 'huge.bin - Oxied' }) "'$(Title)'"
     Chord 0x11 0x59
     Check 'redo inserts it again' (WaitFor { (BytesAt 0 9) -eq "O$first" }) "'$(BytesAt 0 9)'"
-    [void]$p.CloseMainWindow()
+    [void][W]::PostMessage($main, 0x10, 0, 0)
     Check 'closing asks before changes are lost' (Asked) 'not asked'
     Answer 'n'
     Check 'and No keeps them' ((Title) -eq '*huge.bin - Oxied') "'$(Title)'"

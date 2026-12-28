@@ -31,12 +31,10 @@ const READ: u16 = 200;
 const READ_ANSI: u16 = 190;
 const READ_MARKED: u16 = 191;
 /// The set that is chosen now is what ANSI means.
-const SET_ANSI: u16 = 199;
 const WRITE: u16 = 300;
 const WRITE_ANSI: u16 = 290;
 const WRITE_MARKED: u16 = 291;
 const BREAKS: u16 = 380;
-const FINAL_LINE: u16 = 390;
 
 /// Those with a byte-order mark, in the order of the menu.
 const MARKED: [Encoding; 3] = [Encoding::Utf8, Encoding::Utf16Be, Encoding::Utf16Le];
@@ -50,7 +48,6 @@ const LINE_BREAKS: [(&str, &str, &str); 3] = [
 #[derive(PartialEq)]
 pub struct Shown {
     ansi: Encoding,
-    final_newline: bool,
     text: Option<(Encoding, bool, Option<&'static str>)>,
 }
 
@@ -130,8 +127,6 @@ pub fn menu() -> Result<HMENU> {
     }
     let all = new()?;
     sets(all, READ)?;
-    line(all)?;
-    add(all, SET_ANSI, "&Use the Current One as ANSI")?;
     sub(menu, all, "&Character Sets")?;
     line(menu)?;
     add(menu, WRITE_ANSI, &ansi_label(true))?;
@@ -152,7 +147,6 @@ pub fn menu() -> Result<HMENU> {
         add(breaks, id, label)?;
     }
     sub(menu, breaks, "Convert &Line Endings")?;
-    add(menu, FINAL_LINE, "&End with a Line Break When Saving")?;
     Ok(menu)
 }
 
@@ -199,18 +193,6 @@ impl App {
             return true;
         }
         match id {
-            SET_ANSI => {
-                if let Some(editor) = self.editor() {
-                    self.use_as_ansi(editor.borrow().encoding());
-                }
-                self.refresh_menu();
-            }
-            FINAL_LINE => {
-                let on = !self.settings.borrow().final_newline;
-                self.settings.borrow_mut().final_newline = on;
-                self.save_settings();
-                self.refresh_menu();
-            }
             _ if (BREAKS..BREAKS + 3).contains(&id) => {
                 let breaks = Some(LINE_BREAKS[usize::from(id - BREAKS)].0);
                 self.convert(|editor| Plan {
@@ -239,13 +221,9 @@ impl App {
         self.refresh_status();
     }
 
-    fn use_as_ansi(&self, encoding: Encoding) {
-        if encoding.is_unicode() {
-            return;
-        }
-        encoding::set_ansi(encoding);
-        self.settings.borrow_mut().ansi = Some(encoding.page());
-        self.save_settings();
+    /// Takes another page for ANSI, or that of Windows.
+    pub(super) fn use_ansi(&self, page: Option<u32>) {
+        choose_ansi(page);
         // SAFETY: the menu of our own window; the texts are copied.
         unsafe {
             let bar = GetMenu(self.hwnd);
@@ -260,7 +238,6 @@ impl App {
     pub(super) fn refresh_encodings(&self, editor: Option<&Editor>) {
         let shown = Shown {
             ansi: encoding::ansi(),
-            final_newline: self.settings.borrow().final_newline,
             text: editor.map(|e| (e.encoding(), e.marked(), e.line_ends())),
         };
         if self.encodings.borrow().as_ref() == Some(&shown) {
@@ -290,14 +267,6 @@ impl App {
             for id in reads.chain(BREAKS..BREAKS + 3) {
                 uncheck(id);
             }
-            let last = self.settings.borrow().final_newline;
-            CheckMenuItem(bar, u32::from(FINAL_LINE), (MF_BYCOMMAND | state(last)).0);
-            enable(
-                SET_ANSI,
-                editor.is_some_and(|e| {
-                    !e.encoding().is_unicode() && e.encoding() != encoding::ansi()
-                }),
-            );
             let Some(editor) = editor else { return };
             let encoding = editor.encoding();
             let place = MARKED.iter().position(|&e| e == encoding);

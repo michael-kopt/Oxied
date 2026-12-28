@@ -1,6 +1,9 @@
 //! The colors of the two themes, as `0xRRGGBB`. The values are those of
 //! Ferrum Navigator; section M7 of the plan says what each is for.
 
+use std::sync::OnceLock;
+
+use crate::settings::Settings;
 use crate::syntax::Kind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,7 +101,39 @@ pub const DARK_SYNTAX: Syntax = Syntax {
     error: 0xF85149,
 };
 
+impl Colors {
+    fn fields(&mut self) -> [(&'static str, &mut u32); 11] {
+        [
+            ("ground", &mut self.ground),
+            ("text", &mut self.text),
+            ("dim", &mut self.dim),
+            ("bar", &mut self.bar),
+            ("bar_text", &mut self.bar_text),
+            ("line", &mut self.line),
+            ("accent", &mut self.accent),
+            ("selected", &mut self.selected),
+            ("found", &mut self.found),
+            ("edited", &mut self.edited),
+            ("invalid", &mut self.invalid),
+        ]
+    }
+}
+
 impl Syntax {
+    fn fields(&mut self) -> [(&'static str, &mut u32); 9] {
+        [
+            ("comment", &mut self.comment),
+            ("keyword", &mut self.keyword),
+            ("string", &mut self.string),
+            ("constant", &mut self.constant),
+            ("entity", &mut self.entity),
+            ("tag", &mut self.tag),
+            ("variable", &mut self.variable),
+            ("heading", &mut self.heading),
+            ("error", &mut self.error),
+        ]
+    }
+
     pub fn of(&self, kind: Kind) -> u32 {
         match kind {
             Kind::Comment => self.comment,
@@ -114,9 +149,74 @@ impl Syntax {
     }
 }
 
+/// The colors of a theme and those for languages, light and then dark.
+pub type Themes = [(Colors, Syntax); 2];
+
+const USUAL: Themes = [(LIGHT, LIGHT_SYNTAX), (DARK, DARK_SYNTAX)];
+const NAMES: [&str; 2] = ["light", "dark"];
+
+static NOW: OnceLock<Themes> = OnceLock::new();
+
+/// Goes through all colors with their keys in `ox.ini`.
+fn each(themes: &mut Themes, mut act: impl FnMut(&str, &mut u32)) {
+    for (name, (colors, syntax)) in NAMES.iter().zip(themes) {
+        for (field, value) in colors.fields().into_iter().chain(syntax.fields()) {
+            act(&format!("{name}.{field}"), value);
+        }
+    }
+}
+
+/// The usual colors with those that the settings change.
+pub fn read(settings: &Settings) -> Themes {
+    let mut themes = USUAL;
+    each(&mut themes, |key, value| {
+        let own = settings.find(key).and_then(|text| {
+            let digits = text.strip_prefix('#').filter(|digits| digits.len() == 6)?;
+            u32::from_str_radix(digits, 16).ok()
+        });
+        *value = own.unwrap_or(*value);
+    });
+    themes
+}
+
+/// Before anything else, once.
+pub fn set(themes: Themes) {
+    let _ = NOW.set(themes);
+}
+
+pub fn get() -> &'static Themes {
+    NOW.get_or_init(|| USUAL)
+}
+
+/// A line for each color, which changes nothing.
+pub fn lines(has: impl Fn(&str) -> bool) -> String {
+    let mut out = String::new();
+    each(&mut USUAL.clone(), |key, value| {
+        if !has(key) {
+            out += &format!("#{key}=#{value:06X}\n");
+        }
+    });
+    if !out.is_empty() {
+        out.insert_str(
+            0,
+            "\n# Colors of the two themes: red, green and blue in hex\n",
+        );
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_color_can_be_changed() {
+        let text = "dark.text=#123456\nlight.comment=red\nlight.text=#12345\n";
+        let themes = read(&Settings::parse(text));
+        assert_eq!(themes[1].0.text, 0x123456);
+        assert_eq!(themes[0], USUAL[0]);
+        assert_eq!(lines(|_| false).matches("\n#light.").count(), 20);
+    }
 
     fn luminance(color: u32) -> f64 {
         let part = |shift: u32| {

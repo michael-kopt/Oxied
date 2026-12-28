@@ -24,8 +24,6 @@ pub const PAGE: usize = 64 * 1024;
 const ADDED_PAGE: u64 = ADDED / PAGE as u64;
 /// How many pages every original has for itself.
 const ORIGINAL_PAGES: u64 = ORIGINAL / PAGE as u64;
-/// Of the cache, in bytes.
-pub const DEFAULT_LIMIT: usize = 128 * 1024 * 1024;
 
 /// Why bytes cannot be had now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -527,7 +525,7 @@ mod tests {
 
     #[test]
     fn a_page_is_pending_until_it_was_read() {
-        let rig = rig(3, Cache::new(DEFAULT_LIMIT));
+        let rig = rig(3, Cache::new(128 << 20));
         let edge = PAGE as u64 - 1;
         assert_eq!(rig.pager.read(edge, 2), Err(Miss::Pending(0)));
         rig.pager.want(0, vec![0, 1]);
@@ -541,7 +539,7 @@ mod tests {
 
     #[test]
     fn pages_scrolled_past_are_never_read() {
-        let rig = rig(100, Cache::new(DEFAULT_LIMIT));
+        let rig = rig(100, Cache::new(128 << 20));
         rig.pager.want(0, vec![1, 2, 3]);
         assert_eq!(rig.asked.recv_timeout(SOON), Ok(1));
         rig.pager.want(0, vec![50]);
@@ -555,7 +553,7 @@ mod tests {
 
     #[test]
     fn an_answer_for_an_old_revision_is_dropped() {
-        let rig = rig(2, Cache::new(DEFAULT_LIMIT));
+        let rig = rig(2, Cache::new(128 << 20));
         rig.pager.want(0, vec![0]);
         rig.asked.recv_timeout(SOON).unwrap();
         rig.pager.invalidate();
@@ -569,7 +567,7 @@ mod tests {
 
     #[test]
     fn errors_and_short_reads_are_failures() {
-        let rig = rig(2, Cache::new(DEFAULT_LIMIT));
+        let rig = rig(2, Cache::new(128 << 20));
         rig.pager.want(0, vec![0, 1]);
         rig.go.send(Err(io::Error::other("broken"))).unwrap();
         rig.go.send(Ok(10)).unwrap();

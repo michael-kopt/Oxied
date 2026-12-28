@@ -6,8 +6,7 @@ use oxied_core::editor::{Clip, Job};
 use oxied_core::find::Finder;
 use oxied_core::languages::LANGUAGES;
 use oxied_core::ops::{Case, Comment, Fill, Op, Sort, Trim};
-use oxied_core::rows::TABS as STOPS;
-use oxied_core::settings::Theme;
+use oxied_core::tuning;
 use windows::Win32::Foundation::{POINT, SYSTEMTIME};
 use windows::Win32::Globalization::{
     DATE_LONGDATE, DATE_SHORTDATE, ENUM_DATE_FORMATS_FLAGS, GetDateFormatEx, GetTimeFormatEx,
@@ -31,10 +30,6 @@ pub struct History {
     clips: VecDeque<(Clip, usize)>,
 }
 
-/// So many copies, and so many bytes of them, are kept.
-const MOST_CLIPS: usize = 30;
-const MOST_CLIP_BYTES: usize = 16 * 1024 * 1024;
-
 impl History {
     fn add(&mut self, clip: Clip) {
         let size = |clip: &Clip| {
@@ -42,14 +37,16 @@ impl History {
             bytes + clip.text.as_ref().map_or(0, |text| text.len())
         };
         let new = size(&clip);
-        if new > MOST_CLIP_BYTES / 4 {
+        if new > tuning::get().history / 4 {
             return;
         }
         self.clips.retain(|(old, _)| *old != clip);
         self.clips.push_front((clip, new));
         let total =
             |clips: &VecDeque<(Clip, usize)>| clips.iter().map(|clip| clip.1).sum::<usize>();
-        while self.clips.len() > MOST_CLIPS || total(&self.clips) > MOST_CLIP_BYTES {
+        while self.clips.len() > tuning::get().history_items
+            || total(&self.clips) > tuning::get().history
+        {
             self.clips.pop_back();
         }
     }
@@ -326,54 +323,10 @@ impl App {
 
     fn on_settings(&self, id: u16) -> bool {
         match id {
-            _ if (TAB_WIDTH..TAB_WIDTH + STOPS.len() as u16).contains(&id) => {
-                self.settings.borrow_mut().tab = STOPS[usize::from(id - TAB_WIDTH)];
-            }
-            TAB_SPACES => {
-                let on = !self.settings.borrow().tab_spaces;
-                self.settings.borrow_mut().tab_spaces = on;
-            }
-            KEEP_HISTORY => {
-                let on = !self.settings.borrow().history;
-                self.settings.borrow_mut().history = on;
-                if !on {
-                    self.clear_history();
-                }
-            }
-            _ if (THEME..THEME + 3).contains(&id) => {
-                let all = [Theme::System, Theme::Light, Theme::Dark];
-                self.settings.borrow_mut().theme = all[usize::from(id - THEME)];
-                self.refresh_theme();
-            }
-            OPEN_WITH => {
-                let done = std::env::current_exe()
-                    .map_err(|error| error.to_string())
-                    .and_then(|exe| {
-                        let on = !explorer::listed(&exe);
-                        explorer::list(&exe, on).map_err(|error| error.message())
-                    });
-                if let Err(why) = done {
-                    self.say(&format!("Explorer was not changed: {why}"));
-                }
-                self.refresh_menu();
-                return true;
-            }
-            EDIT_SETTINGS => {
-                self.edit_settings();
-                return true;
-            }
+            OPTIONS => self.options(),
+            EDIT_SETTINGS => self.edit_settings(),
             _ => return false,
         }
-        self.save_settings();
-        let (tab, spaces) = {
-            let settings = self.settings.borrow();
-            (settings.tab, settings.tab_spaces)
-        };
-        for editor in self.editors.borrow().values() {
-            editor.borrow_mut().set_tab(tab, spaces);
-        }
-        self.refresh_menu();
-        self.on_changed();
         true
     }
 
@@ -382,10 +335,15 @@ impl App {
         let Some(path) = files::settings_file() else {
             return self.say("There is no folder for the settings.");
         };
-        self.settings
-            .borrow_mut()
-            .append_once("#key.", &menu::key_lines());
-        self.save_settings();
+        {
+            let mut settings = self.settings.borrow_mut();
+            settings.adopt(&path);
+            settings.append_once("#key.", &menu::key_lines());
+            if let Err(error) = settings.write(&path) {
+                drop(settings);
+                return self.say(&format!("{} was not written: {error}", path.display()));
+            }
+        }
         self.open(&[path]);
         self.note("Save this file, and start Oxied again to use what you changed");
     }
@@ -438,7 +396,7 @@ impl App {
         }
     }
 
-    fn clear_history(&self) {
+    pub(super) fn clear_history(&self) {
         self.history.borrow_mut().clips.clear();
         self.refresh_history();
         self.note("The clipboard history is empty");
@@ -465,9 +423,7 @@ impl App {
 
     fn show_history(&self) {
         if !self.settings.borrow().history {
-            return self.say(
-                "The clipboard history is off. Settings > Keep Clipboard History turns it on.",
-            );
+            return self.say("The clipboard history is off. Settings > Settings… turns it on.");
         }
         if self.history_panel.get().is_none() {
             let title = "Clipboard History";
@@ -844,11 +800,14 @@ mod tests {
         }
         history.add(clip("80".into()));
         let rows = history.rows();
-        assert_eq!((rows.len(), rows[0][0].as_str()), (MOST_CLIPS, "80"));
-        history.add(clip("x".repeat(MOST_CLIP_BYTES)));
+        assert_eq!(
+            (rows.len(), rows[0][0].as_str()),
+            (tuning::get().history_items, "80")
+        );
+        history.add(clip("x".repeat(tuning::get().history)));
         assert_eq!(history.rows()[0][0], "80");
         for i in 0..5 {
-            history.add(clip(format!("{i}").repeat(MOST_CLIP_BYTES / 4)));
+            history.add(clip(format!("{i}").repeat(tuning::get().history / 4)));
         }
         assert_eq!(history.clips.len(), 4);
     }

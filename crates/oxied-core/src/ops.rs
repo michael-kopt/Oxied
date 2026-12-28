@@ -16,11 +16,7 @@ use crate::find::{Finder, Template, Text, is_word};
 use crate::pieces::{ADDED, Piece};
 use crate::rows::width;
 use crate::source::{FileSource, Progress, Source};
-
-/// Lines are read in parts of this size.
-const PART: u64 = if cfg!(test) { 64 } else { 4 * 1024 * 1024 };
-/// What needs all lines at once does not take more.
-pub const MOST_AT_ONCE: u64 = 512 * 1024 * 1024;
+use crate::tuning;
 
 /// One of several selections, or the only one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,9 +129,6 @@ pub enum Supply {
     Fill(Vec<u8>, u64),
     File(PathBuf),
 }
-
-/// More than this is not filled at once.
-pub const MOST_FILLED: u64 = 64 << 30;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fill {
@@ -451,7 +444,7 @@ impl Work<'_> {
     ) -> Done<()> {
         let mut at = range.start;
         while at < range.end {
-            let mut size = PART;
+            let mut size = tuning::get().edit_block;
             let (bytes, lines) = loop {
                 let end = (at + size).min(range.end);
                 let mut bytes = self.read(at..end)?;
@@ -465,7 +458,7 @@ impl Work<'_> {
                     break (bytes, lines);
                 }
                 size *= 4;
-                if size > MOST_AT_ONCE {
+                if size > tuning::get().most_sorted {
                     return Err("A line is too long for this".into());
                 }
             };
@@ -482,7 +475,7 @@ impl Work<'_> {
     /// All lines of a range, for what needs them at once: their contents, and
     /// how each ends.
     fn all_lines(&self, range: &Range<u64>) -> Done<(Vec<u8>, Vec<Line>)> {
-        if range.end - range.start > MOST_AT_ONCE {
+        if range.end - range.start > tuning::get().most_sorted {
             return Err("This works on up to 512 MB; select less".into());
         }
         let bytes = self.read(range.clone())?;
@@ -546,7 +539,7 @@ impl Work<'_> {
             let range = sel.range();
             let (mut at, mut inside, mut sentence) = (range.start, false, true);
             while at < range.end {
-                let bytes = self.read(at..(at + PART).min(range.end))?;
+                let bytes = self.read(at..(at + tuning::get().edit_block).min(range.end))?;
                 let ends = at + bytes.len() as u64 == range.end;
                 let mut done = 0;
                 while let Some((c, n)) = decode(self.setup.encoding, &bytes, done, ends) {
@@ -852,7 +845,7 @@ impl Work<'_> {
     /// The column of an offset in its line.
     fn column_of(&self, at: u64) -> Done<usize> {
         let start = self.line_start(at)?;
-        if at - start > PART.max(1 << 20) {
+        if at - start > tuning::get().edit_block.max(1 << 20) {
             return Err("A line is too long for this".into());
         }
         let bytes = self.read(start..at)?;
@@ -1002,7 +995,7 @@ fn supply(snapshot: &Snapshot, from: &Supply, progress: &Progress) -> Done<Vec<P
             if pattern.is_empty() {
                 return Err("The pattern is empty".into());
             }
-            if *len > MOST_FILLED {
+            if *len > tuning::get().most_filled {
                 return Err("This is more than 64 GB".into());
             }
             if *len == 0 {
@@ -1760,7 +1753,7 @@ mod tests {
         let (new, _) = put(fill(4), false, 10..12).unwrap();
         assert_eq!((new.len(), &new[9..15]), (102, &[9, 1, 2, 3, 1, 12][..]));
         assert!(put(fill(11), true, 90..90).is_err());
-        assert!(put(fill(MOST_FILLED + 1), false, 0..0).is_err());
+        assert!(put(fill(tuning::get().most_filled + 1), false, 0..0).is_err());
         // More than one block, and the pattern goes on where one ends.
         let (new, _) = put(fill(9_000_001), false, 0..0).unwrap();
         let right = |(i, byte): (usize, &u8)| usize::from(*byte) == i % 3 + 1;

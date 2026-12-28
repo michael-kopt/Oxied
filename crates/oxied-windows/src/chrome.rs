@@ -4,6 +4,7 @@
 
 use std::cell::Cell;
 
+use oxied_core::tuning;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateSolidBrush, DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
@@ -12,18 +13,19 @@ use windows::Win32::Graphics::Gdi::{
     SetTextColor, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{
-    TCHITTESTINFO, TCIF_TEXT, TCITEMW, TCM_DELETEALLITEMS, TCM_GETCURSEL, TCM_GETITEMCOUNT,
-    TCM_GETITEMRECT, TCM_GETITEMW, TCM_HITTEST, TCM_INSERTITEMW, TCM_SETCURSEL, TCM_SETITEMW,
-    TCS_FOCUSNEVER, WC_TABCONTROLW,
+    SetWindowTheme, TCHITTESTINFO, TCIF_TEXT, TCITEMW, TCM_DELETEALLITEMS, TCM_GETCURSEL,
+    TCM_GETITEMCOUNT, TCM_GETITEMRECT, TCM_GETITEMW, TCM_GETTOOLTIPS, TCM_HITTEST, TCM_INSERTITEMW,
+    TCM_SETCURSEL, TCM_SETITEMW, TCS_FOCUSNEVER, TCS_TOOLTIPS, TTDT_AUTOPOP, TTM_SETDELAYTIME,
+    TTM_SETMAXTIPWIDTH, TTS_NOPREFIX, WC_TABCONTROLW,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, GetClientRect, GetParent, GetSystemMetrics, HMENU, SM_CXDRAG, SendMessageW,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CAPTURECHANGED, WM_ERASEBKGND, WM_GETFONT,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_SETFONT, WS_CHILD,
-    WS_CLIPSIBLINGS, WS_VISIBLE,
+    CreateWindowExW, GWL_STYLE, GetClientRect, GetParent, GetSystemMetrics, GetWindowLongPtrW,
+    HMENU, SM_CXDRAG, SendMessageW, SetWindowLongPtrW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
+    WM_CAPTURECHANGED, WM_ERASEBKGND, WM_GETFONT, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_NCDESTROY, WM_PAINT, WM_SETFONT, WS_CHILD, WS_CLIPSIBLINGS, WS_VISIBLE,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, Result, w};
 
@@ -88,7 +90,14 @@ pub struct TabStrip(pub HWND);
 
 impl TabStrip {
     pub fn create(parent: HWND, instance: HINSTANCE) -> Result<Self> {
-        child(parent, instance, WC_TABCONTROLW, TCS_FOCUSNEVER, TABS_ID).map(Self)
+        child(
+            parent,
+            instance,
+            WC_TABCONTROLW,
+            TCS_FOCUSNEVER | TCS_TOOLTIPS,
+            TABS_ID,
+        )
+        .map(Self)
     }
 
     /// Shows these names. Tells the parent nothing.
@@ -122,6 +131,35 @@ impl TabStrip {
         // SAFETY: a live window of this thread.
         let _ = unsafe { ScreenToClient(self.0, &mut point) };
         hit(self.0, point)
+    }
+
+    /// The window that shows the full path of a tab.
+    pub fn tooltip(&self) -> HWND {
+        HWND(send(self.0, TCM_GETTOOLTIPS, 0, 0) as *mut _)
+    }
+
+    /// Its colors, and what a path needs.
+    pub fn dress_tooltip(&self, dark: bool) {
+        let tip = self.tooltip();
+        if tip.is_invalid() {
+            return;
+        }
+        let theme = if dark {
+            w!("DarkMode_Explorer")
+        } else {
+            PCWSTR::null()
+        };
+        // SAFETY: a live window of this thread; the name is static.
+        unsafe {
+            let _ = SetWindowTheme(tip, theme, None);
+            // An ampersand is only that.
+            let style = GetWindowLongPtrW(tip, GWL_STYLE) | TTS_NOPREFIX as isize;
+            SetWindowLongPtrW(tip, GWL_STYLE, style);
+        }
+        // With a width the text can have lines.
+        send(tip, TTM_SETMAXTIPWIDTH, 0, 10_000);
+        let time = tuning::get().tooltip as isize;
+        send(tip, TTM_SETDELAYTIME, TTDT_AUTOPOP as usize, time);
     }
 
     pub fn selected(&self) -> Option<usize> {

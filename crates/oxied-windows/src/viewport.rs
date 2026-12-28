@@ -12,8 +12,9 @@ use oxied_core::hex::{self, Format};
 use oxied_core::metrics;
 use oxied_core::ops::Op;
 use oxied_core::pages::Miss;
-use oxied_core::rows::{MAX_ROW, Row};
+use oxied_core::rows::Row;
 use oxied_core::syntax::Span;
+use oxied_core::tuning;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_PIXEL_FORMAT,
@@ -73,17 +74,15 @@ pub const WM_APP_FOCUSED: u32 = WM_APP + 4;
 /// Asks the parent whether Esc stopped something of its own.
 pub const WM_APP_ESCAPE: u32 = WM_APP + 16;
 const CLASS: PCWSTR = w!("OxiedViewport");
-const MARGIN: f32 = 8.0;
-/// Between the columns of the hex view, in characters.
-const GAP: usize = 2;
-/// Bytes that are not there yet leave the old picture up for this long.
-const PATIENCE: u32 = 60;
+/// Around the content, in units of 1/96 inch.
+pub fn margin() -> f32 {
+    tuning::get().margin as f32
+}
 const PATIENCE_TIMER: usize = 1;
 /// Scrolls while the mouse is held outside.
 const DRAG_TIMER: usize = 2;
 /// Between two pictures while the user keeps going. A little less than a frame
 /// at 120 Hz, as painting takes some time, too.
-const FRAME: Duration = Duration::from_millis(7);
 /// Steps of the vertical scroll bar.
 const STEPS: u64 = 1 << 30;
 
@@ -290,8 +289,8 @@ struct HexColumns {
 
 fn hex_columns(len: u64, format: Format) -> HexColumns {
     let digits = hex::offset_digits(len);
-    let bytes = digits + GAP;
-    let text = bytes + format.width() + GAP;
+    let bytes = digits + tuning::get().hex_gap;
+    let text = bytes + format.width() + tuning::get().hex_gap;
     HexColumns {
         digits,
         bytes,
@@ -391,7 +390,7 @@ impl Viewport {
         if state
             .painted
             .get()
-            .is_some_and(|last| last.elapsed() >= FRAME)
+            .is_some_and(|last| last.elapsed() >= Duration::from_millis(tuning::get().frame))
         {
             // SAFETY: a live window of this thread; no borrow is held.
             let _ = unsafe { UpdateWindow(self.0) };
@@ -425,7 +424,7 @@ impl Viewport {
     /// The width at which nothing of the hex view is cut off, in pixels.
     pub fn full_width(&self, len: u64, format: Format) -> i32 {
         let Some(state) = state(self.0) else { return 0 };
-        let wide = hex_columns(len, format).end as f32 * state.fonts.width + 2.0 * MARGIN;
+        let wide = hex_columns(len, format).end as f32 * state.fonts.width + 2.0 * margin();
         // SAFETY: reads system metrics; no preconditions.
         let bar = unsafe {
             use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
@@ -565,8 +564,8 @@ impl State {
             ((pixels as f32 * scale - margins) / each).floor().max(1.0) as usize
         };
         let size = Size {
-            rows: count(pixels.height, MARGIN, self.fonts.height.get()),
-            columns: count(pixels.width, 2.0 * MARGIN, self.fonts.width),
+            rows: count(pixels.height, margin(), self.fonts.height.get()),
+            columns: count(pixels.width, 2.0 * margin(), self.fonts.width),
         };
         let mut editor = editor.borrow_mut();
         if editor.shows(self.view) {
@@ -581,7 +580,7 @@ impl State {
             let columns = match self.view {
                 View::Hex => hex_columns(len, format).end,
                 View::Text if editor.wrap() => 0,
-                View::Text => MAX_ROW,
+                View::Text => tuning::get().row_characters,
             };
             let first = editor.top(self.view);
             (first, len, columns, editor.left(self.view), format.row)
@@ -589,7 +588,7 @@ impl State {
         let (first, len, columns, left, row) = bars.unwrap_or((0, 0, 0, 0, 16));
         let (pixels, scale) = (Self::pixels(hwnd), scale(hwnd));
         let rows = (pixels.height as f32 * scale / self.fonts.height.get()) as u64;
-        let seen = ((pixels.width as f32 * scale - 2.0 * MARGIN) / self.fonts.width) as usize;
+        let seen = ((pixels.width as f32 * scale - 2.0 * margin()) / self.fonts.width) as usize;
         let vertical = SCROLLINFO {
             cbSize: size_of::<SCROLLINFO>() as u32,
             fMask: SIF_ALL | SIF_DISABLENOSCROLL,
@@ -744,9 +743,9 @@ impl State {
         let left = left(editor.left(self.view));
         let columns = match self.view {
             View::Hex => hex_columns(editor.len(), editor.format()).end,
-            View::Text => MAX_ROW,
+            View::Text => tuning::get().row_characters,
         };
-        let seen = State::pixels(hwnd).width as f32 * scale(hwnd) - 2.0 * MARGIN;
+        let seen = State::pixels(hwnd).width as f32 * scale(hwnd) - 2.0 * margin();
         let most = columns.saturating_sub((seen / self.fonts.width) as usize);
         editor.set_left(self.view, left.min(most));
         self.tell_change(hwnd);
@@ -861,7 +860,7 @@ impl State {
             return None;
         };
         let scale = scale(hwnd);
-        let (x, y) = (x as f32 * scale - MARGIN, y as f32 * scale - MARGIN);
+        let (x, y) = (x as f32 * scale - margin(), y as f32 * scale - margin());
         let index = (y / self.fonts.height.get()).max(0.0) as usize;
         let row = rows.get(index).or(rows.last())?;
         let line = self.line(hwnd, &row.text, frame.left);
@@ -968,7 +967,7 @@ impl State {
     fn offset_at(&self, hwnd: HWND, x: i32, y: i32, dragging: bool) -> Option<u64> {
         let (frame, format) = self.frame()?;
         let scale = scale(hwnd);
-        let (x, y) = (x as f32 * scale - MARGIN, y as f32 * scale - MARGIN);
+        let (x, y) = (x as f32 * scale - margin(), y as f32 * scale - margin());
         let index = (y / self.fonts.height.get()).max(0.0) as usize;
         match &frame.rows {
             Rows::Hex(rows) => {
@@ -1025,7 +1024,7 @@ impl State {
                     let editor = editor.borrow();
                     (editor.len(), editor.format(), editor.left(self.view))
                 };
-                let column = (x as f32 * scale(hwnd) - MARGIN) / self.fonts.width + left as f32;
+                let column = (x as f32 * scale(hwnd) - margin()) / self.fonts.width + left as f32;
                 let on = column >= hex_columns(len, format).text as f32 - 1.0;
                 editor.borrow_mut().set_in_characters(on);
             }
@@ -1050,7 +1049,7 @@ impl State {
             if outside == 0 {
                 let _ = KillTimer(Some(hwnd), DRAG_TIMER);
             } else {
-                SetTimer(Some(hwnd), DRAG_TIMER, 30, None);
+                SetTimer(Some(hwnd), DRAG_TIMER, tuning::get().drag_scroll, None);
                 self.command(hwnd, Command::Scroll(outside));
             }
         }
@@ -1145,7 +1144,7 @@ impl State {
         match &shown {
             None => {
                 let wide = Self::pixels(hwnd).width as f32 * scale(hwnd);
-                let columns = ((wide - 2.0 * MARGIN) / self.fonts.width) as usize;
+                let columns = ((wide - 2.0 * margin()) / self.fonts.width) as usize;
                 for (i, text) in wrap(&self.message(), columns).into_iter().enumerate() {
                     picture.strips.push(Strip {
                         offset: i as u64,
@@ -1374,7 +1373,7 @@ impl State {
     fn band(&self, hwnd: HWND, rows: Range<usize>) -> RECT {
         let (scale, pixels) = (scale(hwnd), Self::pixels(hwnd));
         let row = (self.fonts.height.get() / scale).round() as i32;
-        let top = (MARGIN / scale).round() as i32;
+        let top = (margin() / scale).round() as i32;
         RECT {
             left: 0,
             top: top + rows.start as i32 * row,
@@ -1388,7 +1387,7 @@ impl State {
     fn update(&self, hwnd: HWND) {
         let Some(new) = self.picture(hwnd) else {
             // SAFETY: a timer of this live window.
-            unsafe { SetTimer(Some(hwnd), PATIENCE_TIMER, PATIENCE, None) };
+            unsafe { SetTimer(Some(hwnd), PATIENCE_TIMER, tuning::get().patience, None) };
             return;
         };
         self.stale.set(false);
@@ -1457,7 +1456,7 @@ impl State {
             }
             let (scale, place) = (scale(hwnd), new.caret);
             let (x, y) = place.map_or((-100, -100), |(x, row)| {
-                let x = ((MARGIN + x) / scale).round() as i32;
+                let x = ((margin() + x) / scale).round() as i32;
                 (x, self.band(hwnd, row..row + 1).top)
             });
             // SAFETY: as above.
@@ -1576,7 +1575,7 @@ impl State {
                 } else {
                     &brushes.text
                 };
-                let at = (MARGIN + part.x, y);
+                let at = (margin() + part.x, y);
                 let (fonts, marks) = (&self.fonts, &part.marked);
                 line.draw(target, fonts, brushes, ink, at, marks, &part.colors);
                 let place = |cells: &Range<usize>| D2D_RECT_F {
@@ -1605,16 +1604,16 @@ impl State {
             }
             if let Some((from, to)) = strip.under {
                 let line = D2D_RECT_F {
-                    left: MARGIN + from,
+                    left: margin() + from,
                     top: y + height - 2.0,
-                    right: MARGIN + to,
+                    right: margin() + to,
                     bottom: y + height - 1.0,
                 };
                 // SAFETY: as above.
                 unsafe { target.FillRectangle(&line, &brushes.text) };
             }
             for &(x, width) in &strip.boxes {
-                let left = MARGIN + x;
+                let left = margin() + x;
                 // SAFETY: as above.
                 unsafe {
                     if width == 0.0 {
@@ -1805,10 +1804,6 @@ unsafe extern "system" fn window_proc(
 /// Where the columns of a hex row are on screen, for [`uia`].
 pub fn hex_place(len: u64, format: Format, byte: usize) -> usize {
     hex_columns(len, format).bytes + format.column(byte)
-}
-
-pub const fn margin() -> f32 {
-    MARGIN
 }
 
 #[cfg(test)]

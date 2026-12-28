@@ -40,6 +40,7 @@ Ctrl+K              Comment; with Shift uncomment
 Ctrl+Shift+Q        Block comment
 Ctrl+Enter          Complete the word
 Ctrl+Shift+V        Paste as plain text
+Ctrl+Shift+H        Clipboard history
 
 Ctrl+F              Find
 Ctrl+H              Replace
@@ -68,5 +69,5 @@ Shift with these    Select
 Ctrl+Up, Ctrl+Down  Scroll, but leave the caret
 Wheel               Scroll; with Shift sideways
 
-Settings > Edit Settings and Shortcuts changes the keys with Ctrl or Alt and the
+Settings > All Settings and Shortcuts changes the keys with Ctrl or Alt and the
 function keys.

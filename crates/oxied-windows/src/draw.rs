@@ -5,6 +5,7 @@
 use std::cell::Cell;
 use std::mem::ManuallyDrop;
 use std::ops::Range;
+use std::sync::OnceLock;
 
 use oxied_core::rows;
 use oxied_core::syntax::{Kind, Span};
@@ -20,13 +21,22 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TEXT_RANGE, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory,
     IDWriteFontFace, IDWriteTextFormat, IDWriteTextLayout,
 };
-use windows::core::{BOOL, Result, w};
+use windows::core::{BOOL, HSTRING, Result, w};
 use windows_numerics::Vector2;
 
 use crate::palette::Palette;
 
-/// 10 points, in units of 1/96 inch.
-const FONT_SIZE: f32 = 10.0 * 96.0 / 72.0;
+/// Its name, and its size in units of 1/96 inch.
+static FONT: OnceLock<(HSTRING, f32)> = OnceLock::new();
+
+/// Before the first view, once. The size is in points.
+pub fn set_font(name: &str, size: u32) {
+    let _ = FONT.set((HSTRING::from(name), size as f32 * 96.0 / 72.0));
+}
+
+fn font() -> &'static (HSTRING, f32) {
+    FONT.get_or_init(|| (HSTRING::from("Consolas"), 10.0 * 96.0 / 72.0))
+}
 
 pub struct Fonts {
     write: IDWriteFactory,
@@ -149,7 +159,13 @@ impl Fonts {
             write.GetSystemFontCollection(&mut found, false)?;
             let fonts = found.ok_or(E_FAIL)?;
             let (mut index, mut exists) = (0, BOOL(0));
-            fonts.FindFamilyName(w!("Consolas"), &mut index, &mut exists)?;
+            let (name, size) = font();
+            let mut name = name.clone();
+            fonts.FindFamilyName(&name, &mut index, &mut exists)?;
+            if !exists.as_bool() {
+                name = HSTRING::from("Consolas");
+                fonts.FindFamilyName(&name, &mut index, &mut exists)?;
+            }
             // Without Consolas the first font stands in; Windows has it.
             let font = fonts.GetFontFamily(index)?.GetFirstMatchingFont(
                 DWRITE_FONT_WEIGHT_NORMAL,
@@ -164,17 +180,17 @@ impl Fonts {
             face.GetMetrics(&mut metrics);
             let mut zero = DWRITE_GLYPH_METRICS::default();
             face.GetDesignGlyphMetrics(&glyphs[usize::from(b'0')], 1, &mut zero, false)?;
-            let scale = FONT_SIZE / f32::from(metrics.designUnitsPerEm);
+            let scale = size / f32::from(metrics.designUnitsPerEm);
             let (up, down) = (f32::from(metrics.ascent), f32::from(metrics.descent));
             let height = ((up + down + f32::from(metrics.lineGap)) * scale).ceil();
             let baseline = (up * scale).round();
             let format = write.CreateTextFormat(
-                w!("Consolas"),
+                &name,
                 None,
                 DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
-                FONT_SIZE,
+                *size,
                 w!("en-us"),
             )?;
             format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
@@ -414,7 +430,7 @@ impl Line {
         let advances = vec![fonts.width; bytes.len()];
         let mut run = DWRITE_GLYPH_RUN {
             fontFace: ManuallyDrop::new(Some(fonts.face.clone())),
-            fontEmSize: FONT_SIZE,
+            fontEmSize: font().1,
             glyphCount: indices.len() as u32,
             glyphIndices: indices.as_ptr(),
             glyphAdvances: advances.as_ptr(),

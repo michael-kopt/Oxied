@@ -8,9 +8,6 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::codepages::{self as pages, Upper};
 
-/// Bytes sampled to guess the encoding.
-pub const SAMPLE: usize = 64 * 1024;
-
 /// The first four have their numbers in clipboards of older versions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]

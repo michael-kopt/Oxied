@@ -2,7 +2,6 @@
 //! changed in `ox.ini`.
 
 use oxied_core::languages::LANGUAGES;
-use oxied_core::rows::TABS as STOPS;
 
 use super::*;
 
@@ -79,9 +78,6 @@ pub const MARK_NEXT: u16 = 521;
 pub const MARK_PREVIOUS: u16 = 522;
 pub const MARKS_CLEAR: u16 = 523;
 pub const LANGUAGE: u16 = 530;
-pub const TAB_WIDTH: u16 = 550;
-pub const TAB_SPACES: u16 = 553;
-pub const KEEP_HISTORY: u16 = 554;
 pub const EDIT_SETTINGS: u16 = 555;
 
 /// Followed by one for each form.
@@ -98,9 +94,7 @@ pub const DIFFERENCES: u16 = 575;
 pub const NAME_MARK: u16 = 576;
 pub const MARK_LIST: u16 = 577;
 
-/// Followed by the others: as Windows, light, dark.
-pub const THEME: u16 = 580;
-pub const OPEN_WITH: u16 = 583;
+pub const OPTIONS: u16 = 584;
 
 /// The name of a command in `ox.ini`, and its usual keys.
 const KEYS: &[(u16, &str, &str)] = &[
@@ -178,7 +172,8 @@ const KEYS: &[(u16, &str, &str)] = &[
     (UNDO_SELECT, "undo_last_selection", ""),
     (SKIP_SELECT, "skip_match", ""),
     (COLUMN_EDITOR, "column_editor", "Alt+C"),
-    (HISTORY, "clipboard_history", ""),
+    (HISTORY, "clipboard_history", "Ctrl+Shift+H"),
+    (OPTIONS, "settings", ""),
     (LOCK, "read_only", ""),
     (FIND, "find", "Ctrl+F"),
     (REPLACE, "replace", "Ctrl+H"),
@@ -343,6 +338,9 @@ const EDIT: &[Entry] = &[
             Do(PASTE_BASE64, "Bytes Written as &Base64"),
         ],
     ),
+    Do(HISTORY, "Clipboard &History…"),
+    Do(CLEAR_HISTORY, "Cl&ear Clipboard History"),
+    Line,
     Do(DELETE, "&Delete"),
     Do(SELECT_ALL, "Select &All"),
     Line,
@@ -366,8 +364,6 @@ const EDIT: &[Entry] = &[
             Do(COPY_PATHS, "All File Pa&ths"),
         ],
     ),
-    Do(HISTORY, "Clipboard &History"),
-    Do(CLEAR_HISTORY, "Cl&ear Clipboard History"),
     Line,
     Do(LOCK, "Read-On&ly"),
     Do(OVERWRITE, "&Overwrite"),
@@ -565,7 +561,6 @@ const BAR: &[(&str, &[Entry])] = &[
             Do(NEW, "&New"),
             Do(OPEN, "&Open…"),
             Do(RELOAD, "&Reload"),
-            Do(AUTO_RELOAD, "Reload Changed Files by &Themselves"),
             Line,
             Do(SAVE, "&Save"),
             Do(SAVE_AS, "Save &As…"),
@@ -575,7 +570,6 @@ const BAR: &[(&str, &[Entry])] = &[
             Do(EXPORT_CHANGES, "&Export Changes…"),
             Do(LOCATE, "Locate Or&iginal…"),
             Line,
-            Do(SESSION, "&Keep Tabs and Changes"),
             Do(RECOVERY, "Kept &Data…"),
             Line,
             Do(CLOSE, "&Close Tab"),
@@ -608,23 +602,8 @@ const BAR: &[(&str, &[Entry])] = &[
     (
         "Se&ttings",
         &[
-            Sub(
-                "The&me",
-                &[
-                    Do(THEME, "As &Windows"),
-                    Do(THEME + 1, "&Light"),
-                    Do(THEME + 2, "&Dark"),
-                ],
-            ),
-            Line,
-            Entry::Numbers(TAB_WIDTH, "&Tab Width", &STOPS),
-            Do(TAB_SPACES, "Indent with &Spaces"),
-            Line,
-            Do(KEEP_HISTORY, "Keep Clipboard &History"),
-            Line,
-            Do(OPEN_WITH, "Show in \"&Open with\" of Explorer"),
-            Line,
-            Do(EDIT_SETTINGS, "&Edit Settings and Shortcuts"),
+            Do(OPTIONS, "&Settings…"),
+            Do(EDIT_SETTINGS, "&All Settings and Shortcuts (ox.ini)"),
         ],
     ),
     (

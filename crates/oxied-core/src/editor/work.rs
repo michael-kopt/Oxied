@@ -2,7 +2,6 @@
 //! work waits in the queue like a key, so what is typed after it comes after
 //! it; only scrolling goes on meanwhile.
 
-use super::many::MOST;
 use super::*;
 use crate::find::{Finder, Text};
 use crate::ops::{self, Op, Outcome, Sel, Setup};
@@ -142,7 +141,7 @@ impl Order {
                 let (mut hits, mut count) = (Vec::new(), 0);
                 let found = finder.each(&text, all, |hit| {
                     count += 1;
-                    if hits.len() < MOST {
+                    if hits.len() < tuning::get().most_selections {
                         hits.push(hit);
                     }
                     true
@@ -357,8 +356,12 @@ impl Editor {
                 let past = std::mem::take(&mut self.past);
                 self.set_sels(hits.into_iter().map(pick).collect());
                 self.past = past;
-                self.note = Some(if count > MOST as u64 {
-                    format!("Only the first {MOST} of {} are selected", matches(count))
+                self.note = Some(if count > tuning::get().most_selections as u64 {
+                    format!(
+                        "Only the first {} of {} are selected",
+                        tuning::get().most_selections,
+                        matches(count)
+                    )
                 } else {
                     format!("{} selected", matches(count))
                 });
@@ -420,8 +423,6 @@ impl Editor {
 
     /// The matches of what is searched for in the rows of a frame.
     pub(super) fn hits(&self, from: u64, to: u64) -> Vec<Range<u64>> {
-        const MOST_READ: u64 = 256 * 1024;
-        const MOST_HITS: usize = 2000;
         let Some(finder) = &self.marked else {
             return Vec::new();
         };
@@ -431,7 +432,7 @@ impl Editor {
             Some(_) => low,
             None => self.layout().character(&self.doc, low).unwrap_or(from),
         };
-        let to = to.min(from + MOST_READ).min(self.len());
+        let to = to.min(from + tuning::get().marks).min(self.len());
         let high = (to + 1024).min(self.len());
         let Ok(bytes) = self.doc.read(low, high.saturating_sub(low) as usize) else {
             return Vec::new();
@@ -449,7 +450,7 @@ impl Editor {
             if hit.end > from && !hit.is_empty() && hit.start < to {
                 hits.push(hit);
             }
-            hits.len() < MOST_HITS
+            hits.len() < tuning::get().most_marks
         });
         hits
     }

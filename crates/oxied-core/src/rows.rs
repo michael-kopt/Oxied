@@ -6,13 +6,9 @@ use std::ops::Range;
 
 use crate::encoding::{Encoding, boundary, decode};
 use crate::pages::{Bytes, Miss};
+use crate::tuning;
 
-/// Columns of a row when lines do not wrap; a longer line goes on below.
-pub const MAX_ROW: usize = 4096;
-/// How far back the start of a line is looked for.
-const MAX_LINE: u64 = 64 * 1024;
 pub const TAB: usize = 4;
-pub const TABS: [usize; 3] = [2, 4, 8];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
@@ -127,8 +123,9 @@ impl Layout {
     }
 
     fn columns(self) -> usize {
-        self.wrap
-            .map_or(MAX_ROW, |columns| columns.clamp(8, MAX_ROW))
+        self.wrap.map_or(tuning::get().row_characters, |columns| {
+            columns.clamp(8, tuning::get().row_characters)
+        })
     }
 
     fn unit(self) -> u64 {
@@ -249,7 +246,7 @@ impl Layout {
     /// this looks; the offset is then of no use.
     pub fn line_start(self, bytes: &dyn Bytes, pos: u64) -> Result<(u64, bool), Miss> {
         let unit = self.encoding.unit();
-        let low = self.align(pos.saturating_sub(MAX_LINE));
+        let low = self.align(pos.saturating_sub(tuning::get().look_back));
         let mut high = pos;
         // The unit after `high`, needed to know the CR of a CRLF.
         let mut after = None;
@@ -332,9 +329,9 @@ impl Layout {
         loop {
             // So far back it hardly matters, but it should be the same place
             // for everything near.
-            let far = back >= MAX_LINE;
+            let far = back >= tuning::get().look_back;
             let low = match far {
-                true => (pos - pos % MAX_LINE).max(self.start),
+                true => (pos - pos % tuning::get().look_back).max(self.start),
                 false => pos.saturating_sub(back).max(self.start),
             };
             let count = (pos - low) as usize;
@@ -593,9 +590,15 @@ mod tests {
         let far = 4 * PAGE as u64 + 123;
         assert_eq!(layout.row_at(&bytes, far).unwrap(), far);
         let row = layout.row(&bytes, far).unwrap();
-        assert_eq!((row.cells.len(), row.next), (MAX_ROW, far + MAX_ROW as u64));
+        assert_eq!(
+            (row.cells.len(), row.next),
+            (
+                tuning::get().row_characters,
+                far + tuning::get().row_characters as u64
+            )
+        );
         let back = layout.back(&bytes, far, 2).unwrap();
-        assert_eq!(back, far - 2 * MAX_ROW as u64);
+        assert_eq!(back, far - 2 * tuning::get().row_characters as u64);
     }
 
     #[test]

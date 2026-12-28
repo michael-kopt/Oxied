@@ -11,11 +11,7 @@ use crate::document::Snapshot;
 use crate::encoding::{Encoding, decode, encode, put};
 use crate::pieces::{ADDED, Piece};
 use crate::source::{Progress, Source};
-
-/// Read at once. Tests cross the edges often.
-const CHUNK: usize = if cfg!(test) { 4096 } else { 1024 * 1024 };
-/// Problems that are told one by one.
-const TOLD: usize = 10;
+use crate::tuning;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Plan {
@@ -100,13 +96,13 @@ fn walk(
     let breaks = plan.breaks.map(|text| encode(plan.to, text));
     let breaks = breaks.transpose().unwrap_or_default();
     let (mut bytes, mut at) = (Vec::new(), start);
-    let mut out = Vec::with_capacity(CHUNK + CHUNK / 2);
+    let mut out = Vec::with_capacity(tuning::get().convert_block + tuning::get().convert_block / 2);
     loop {
         if progress.cancel.load(Ordering::Relaxed) {
             return Err(io::ErrorKind::Interrupted.into());
         }
         let from = at + bytes.len() as u64;
-        let count = (source.len() - from).min(CHUNK as u64) as usize;
+        let count = (source.len() - from).min(tuning::get().convert_block as u64) as usize;
         let old = bytes.len();
         bytes.resize(old + count, 0);
         if source.read_at(from, &mut bytes[old..])? < count {
@@ -166,7 +162,7 @@ fn walk(
             } else {
                 found.lacking += 1;
             }
-            if found.first.len() < TOLD {
+            if found.first.len() < tuning::get().convert_told {
                 found.first.push(Problem {
                     offset: at + raw as u64,
                     lacks: (!invalid).then_some(c),
@@ -279,7 +275,7 @@ mod tests {
         let word = "e\u{301} שלום 😀 日本\r\n";
         let all = [Encoding::Utf8, Encoding::Utf16Le, Encoding::Utf16Be];
         for extra in 0..4 {
-            let mut start = "x".repeat(CHUNK - 20 + extra);
+            let mut start = "x".repeat(tuning::get().convert_block - 20 + extra);
             start.push_str(&word.repeat(3));
             for from in all {
                 for to in all.into_iter().chain([Encoding::Gb18030]) {
@@ -340,7 +336,7 @@ mod tests {
         let new: Vec<u64> = places.iter().map(|place| place.1).collect();
         assert_eq!(new, [3, 6, 9, 11, 14]);
         // A CR LF on the edge of two parts is one.
-        let mut long = vec![b'x'; CHUNK - 1];
+        let mut long = vec![b'x'; tuning::get().convert_block - 1];
         long.extend_from_slice(b"\r\nend");
         let (out, found) = convert(
             &long,

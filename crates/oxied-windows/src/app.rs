@@ -15,12 +15,13 @@ use oxied_core::editor::{Clip, Editor, Input, Look, Question, Show, View};
 use oxied_core::encoding;
 use oxied_core::hex::{Form, Format};
 use oxied_core::languages::{self, LANGUAGES};
-use oxied_core::pages::{Cache, DEFAULT_LIMIT, Host, PAGE};
+use oxied_core::pages::{Cache, Host, PAGE};
 use oxied_core::recovery::{Recorder, Recovered, Store, Trouble};
 use oxied_core::settings::Settings;
 use oxied_core::source::{FileSource, OnDisk, Source};
 use oxied_core::tabs::{Opened, State, Tab, TabId, Tabs};
 use oxied_core::{APP_NAME, VERSION, hex, metrics, text};
+use oxied_core::{theme, tuning};
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -34,7 +35,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Controls::{
     ICC_BAR_CLASSES, ICC_LISTVIEW_CLASSES, ICC_TAB_CLASSES, INITCOMMONCONTROLSEX,
-    InitCommonControlsEx, NM_CLICK, NMHDR, NMMOUSE, TCN_SELCHANGE,
+    InitCommonControlsEx, NM_CLICK, NMHDR, NMMOUSE, NMTTDISPINFOW, TCN_SELCHANGE, TTN_GETDISPINFOW,
 };
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
@@ -63,7 +64,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER,
     WNDCLASSEXW, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
 };
-use windows::core::{HSTRING, PCWSTR, Result, w};
+use windows::core::{HSTRING, PCWSTR, PWSTR, Result, w};
 
 use crate::chrome::{self, StatusBar, TabStrip};
 use crate::files::{self, FILES};
@@ -73,7 +74,7 @@ use crate::viewport::{
     self, Content, Viewport, WM_APP_CHANGED, WM_APP_ESCAPE, WM_APP_FOCUSED, WM_APP_PAINTED,
 };
 use crate::{
-    clipboard, dialog, explorer, file_dialog, goto, instance, menu_bar, message, panel, skin,
+    clipboard, dialog, draw, explorer, file_dialog, goto, instance, menu_bar, message, panel, skin,
     timing,
 };
 
@@ -81,6 +82,7 @@ mod convert;
 mod edit;
 mod keep;
 mod menu;
+mod options;
 mod search;
 mod strip;
 mod tools;
@@ -107,20 +109,10 @@ const WM_APP_FOUND: u32 = WM_APP + 13;
 const WM_APP_TOOL: u32 = WM_APP + 15;
 /// Looks whether the file was changed by another program.
 const CHECK_TIMER: usize = 1;
-/// How often, in ms.
-const CHECK: u32 = 1000;
-/// The most that is put on the clipboard.
-const MOST_COPIED: u64 = 64 * 1024 * 1024;
-/// More than this is read by a thread of its own before it is copied.
-const MOST_AT_ONCE: u64 = 4 * 1024 * 1024;
-/// More bytes than this are not written as hex digits, too.
-const MOST_DIGITS: usize = 16 * 1024 * 1024;
 /// Read when a file is opened: more than any window shows at once.
 const FIRST: usize = PAGE;
 /// The number of the icon that build.rs embeds.
 const ICON: u16 = 1;
-/// Or as much of it as the screen has.
-const START_SIZE: (i32, i32) = (1200, 760);
 
 const NEW: u16 = 100;
 const OPEN: u16 = 101;
@@ -148,14 +140,12 @@ const DELETE: u16 = 155;
 const SELECT_ALL: u16 = 156;
 const OVERWRITE: u16 = 157;
 const RELOAD: u16 = 160;
-const AUTO_RELOAD: u16 = 161;
 const SAVE: u16 = 162;
 const SAVE_AS: u16 = 163;
 const PATCH: u16 = 164;
 const SAVE_SELECTION: u16 = 165;
 const EXPORT_CHANGES: u16 = 166;
 const LOCATE: u16 = 167;
-const SESSION: u16 = 168;
 const RECOVERY: u16 = 169;
 /// Not in the menu: saves and closes.
 const SAVE_CLOSE: u16 = 170;
@@ -294,6 +284,8 @@ struct App {
     /// What was entered in the column editor the last time.
     column: RefCell<Vec<(u16, dialog::Value)>>,
     tools: tools::Tools,
+    /// What is shown over a tab.
+    tip: RefCell<Vec<u16>>,
 }
 
 pub fn run() -> Result<u8> {
@@ -363,9 +355,13 @@ fn set_up() -> Option<Setup> {
         paths.remove(at);
     }
     let settings = files::settings_file().map(|path| Settings::load(&path));
-    let settings = settings.unwrap_or_default();
+    let mut settings = settings.unwrap_or_default();
+    tuning::set(tuning::Tuning::read(&settings));
+    theme::set(theme::read(&settings));
+    languages::set(&settings);
+    draw::set_font(&settings.font, settings.font_size);
     convert::choose_ansi(settings.ansi);
-    let mut note = None;
+    let mut note = files::start(&mut settings, alone.is_none());
     let mut store = None;
     if settings.session && alone.is_none() {
         // Another one may be starting, or on its way out.
@@ -376,10 +372,10 @@ fn set_up() -> Option<Setup> {
                 if opened.is_ok() {
                     return Some(opened);
                 }
-                if instance::hand_over(CLASS, &paths) {
+                if instance::hand_over(CLASS, &folder, &paths) {
                     return None;
                 }
-                if started.elapsed().as_secs() >= 3 {
+                if started.elapsed().as_millis() >= u128::from(tuning::get().start_wait) {
                     return Some(opened);
                 }
                 thread::sleep(std::time::Duration::from_millis(50));
@@ -463,8 +459,8 @@ fn create_window(instance: HINSTANCE, settings: &Settings) -> Result<HWND> {
         let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         let _ = GetMonitorInfoW(monitor, &mut screen);
         let work = screen.rcWork;
-        let width = (START_SIZE.0 * dpi / 96).min(work.right - work.left);
-        let height = (START_SIZE.1 * dpi / 96).min(work.bottom - work.top);
+        let width = (tuning::get().window_width * dpi / 96).min(work.right - work.left);
+        let height = (tuning::get().window_height * dpi / 96).min(work.bottom - work.top);
         let left = place.left.min(work.right - width).max(work.left);
         let top = place.top.min(work.bottom - height).max(work.top);
         let flags = SWP_NOZORDER | SWP_NOACTIVATE;
@@ -666,7 +662,8 @@ impl App {
             keep::start_recorder(store, settings.keep_after, wake).ok()
         });
         if recorder.is_some() {
-            instance::mark(hwnd);
+            let folder = store.as_deref().unwrap_or(Path::new(""));
+            instance::mark(hwnd, folder);
         }
         let app = Self {
             hwnd,
@@ -674,7 +671,7 @@ impl App {
             hex: Viewport::create(hwnd, instance, palette, View::Hex)?,
             text: Viewport::create(hwnd, instance, palette, View::Text)?,
             editors: RefCell::default(),
-            cache: Cache::new(DEFAULT_LIMIT),
+            cache: Cache::new(tuning::get().cache),
             woken,
             typed: RefCell::default(),
             status: StatusBar::create(hwnd, instance)?,
@@ -713,13 +710,14 @@ impl App {
             split_at: Cell::new(80),
             column: RefCell::default(),
             tools: Default::default(),
+            tip: RefCell::default(),
             for_files: menu::for_files(),
             closing: RefCell::default(),
         };
         app.update_font();
         app.apply_palette(palette);
         // SAFETY: a timer of our own window, which goes with it.
-        unsafe { SetTimer(Some(hwnd), CHECK_TIMER, CHECK, None) };
+        unsafe { SetTimer(Some(hwnd), CHECK_TIMER, tuning::get().check, None) };
         Ok(app)
     }
 
@@ -812,6 +810,7 @@ impl App {
         menu_bar::set_popups(palette.popups());
         menu_bar::repaint(self.hwnd);
         self.strip.repaint();
+        self.strip.dress_tooltip(palette.is_dark());
         self.status.repaint();
         for view in self.views() {
             view.set_palette(palette);
@@ -1187,32 +1186,10 @@ impl App {
         unsafe {
             let bar = GetMenu(self.hwnd);
             self.refresh_tab_commands(bar);
-            let listed = std::env::current_exe().is_ok_and(|exe| explorer::listed(&exe));
-            let checks = {
-                let settings = self.settings.borrow();
-                [
-                    (AUTO_RELOAD, settings.auto_reload),
-                    (SESSION, settings.session),
-                    (menu::TAB_SPACES, settings.tab_spaces),
-                    (menu::KEEP_HISTORY, settings.history),
-                    (menu::OPEN_WITH, listed),
-                ]
-            };
-            for (id, on) in checks {
-                let state = if on { MF_CHECKED } else { MF_UNCHECKED };
-                CheckMenuItem(bar, u32::from(id), (MF_BYCOMMAND | state).0);
-            }
             let radio = |first: u16, last: u16, id: u16| {
                 let (first, last) = (u32::from(first), u32::from(last));
                 let _ = CheckMenuRadioItem(bar, first, last, u32::from(id), MF_BYCOMMAND.0);
             };
-            let stops = oxied_core::rows::TABS;
-            let tab = self.settings.borrow().tab;
-            let tab = stops.iter().position(|&stop| stop == tab).unwrap_or(0) as u16;
-            let theme = self.settings.borrow().theme as u16;
-            radio(menu::THEME, menu::THEME + 2, menu::THEME + theme);
-            let last = menu::TAB_WIDTH + stops.len() as u16 - 1;
-            radio(menu::TAB_WIDTH, last, menu::TAB_WIDTH + tab);
             let conflict = self.active_id();
             let conflict = conflict.is_some_and(|id| self.conflicts.borrow().contains_key(&id));
             let on = |on| MF_BYCOMMAND | if on { MF_ENABLED } else { MF_GRAYED };
@@ -1483,14 +1460,14 @@ impl App {
         if length == 0 || self.copying.get() {
             return;
         }
-        if form.is_some() && length > MOST_DIGITS as u64 {
-            let most = text::length(MOST_DIGITS as u64);
+        if form.is_some() && length > tuning::get().most_digits as u64 {
+            let most = text::length(tuning::get().most_digits as u64);
             return self.note(&format!(
                 "Not copied: more than {most} are no text to work with"
             ));
         }
-        if length > MOST_COPIED {
-            let most = text::length(MOST_COPIED);
+        if length > tuning::get().most_copied {
+            let most = text::length(tuning::get().most_copied);
             let question = format!(
                 "More than {most} are not copied to the clipboard.\n\nSave the selection as a \
                  file instead?"
@@ -1509,7 +1486,7 @@ impl App {
             form,
             bytes,
         };
-        if length <= MOST_AT_ONCE {
+        if length <= tuning::get().copied_at_once {
             let bytes = editor.borrow().selected();
             if let Ok(bytes) = bytes {
                 self.on_copied(copied(Ok(bytes)));
@@ -1533,7 +1510,7 @@ impl App {
 
     /// Copies every selection, each as a line.
     fn copy_many(&self, editor: &Rc<RefCell<Editor>>, cut: bool) {
-        let result = editor.borrow().copied_many(MOST_AT_ONCE);
+        let result = editor.borrow().copied_many(tuning::get().copied_at_once);
         let set = result.and_then(|(text, bytes)| {
             let encoding = Some(editor.borrow().encoding());
             let set = clipboard::set(self.hwnd, &text, &bytes, encoding);
@@ -1578,7 +1555,9 @@ impl App {
             let (text, encoding) = match copied.view {
                 View::Hex if characters => (encoding::text(encoding, &bytes), None),
                 View::Text => (encoding::text(encoding, &bytes), Some(encoding)),
-                View::Hex if bytes.len() <= MOST_DIGITS => (hex::digits(&bytes), None),
+                View::Hex if bytes.len() <= tuning::get().most_digits => {
+                    (hex::digits(&bytes), None)
+                }
                 View::Hex => (String::new(), None),
             };
             let set = clipboard::set(self.hwnd, &text, &bytes, encoding);
@@ -1781,11 +1760,6 @@ impl App {
             SAVE_SELECTION => return self.export_selection(),
             EXPORT_CHANGES => return self.export_changes(),
             LOCATE => return self.locate(),
-            SESSION => {
-                self.toggle_session();
-                self.refresh_menu();
-                return;
-            }
             RECOVERY => return self.about_recovery(),
             OPEN => {
                 let paths = file_dialog::ask_files(self.hwnd);
@@ -1811,12 +1785,6 @@ impl App {
                     self.reload();
                 }
                 return;
-            }
-            AUTO_RELOAD => {
-                let on = !self.settings.borrow().auto_reload;
-                self.settings.borrow_mut().auto_reload = on;
-                self.save_settings();
-                self.refresh_menu();
             }
             UNDO => self.input(Input::Undo),
             REDO => self.input(Input::Redo),
@@ -1922,6 +1890,16 @@ impl App {
                     let mouse = unsafe { &*(lparam.0 as *const NMMOUSE) };
                     self.on_status(mouse.dwItemSpec);
                     return Some(LRESULT(1));
+                }
+                if header.hwndFrom == self.strip.tooltip() && header.code == TTN_GETDISPINFOW {
+                    // SAFETY: with this code it is an NMTTDISPINFOW.
+                    let info = unsafe { &mut *(lparam.0 as *mut NMTTDISPINFOW) };
+                    let mut text = self.tooltip(header.idFrom).unwrap_or_default();
+                    text.push(0);
+                    info.lpszText = PWSTR(text.as_mut_ptr());
+                    // It has to stay until the next one.
+                    self.tip.replace(text);
+                    return Some(LRESULT(0));
                 }
                 if header.hwndFrom != self.strip.0 || header.code != TCN_SELCHANGE {
                     return None;

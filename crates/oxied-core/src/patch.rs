@@ -19,10 +19,9 @@ use crate::pieces::{ADDED, ORIGINAL, Piece};
 use crate::recovery::{In, Kind, Out, Records, record};
 use crate::source::{Evidence, FileSource, Folders, How, Identify, Origin, Progress, Source};
 use crate::text;
+use crate::tuning;
 
 const MAGIC: &[u8; 8] = b"OXPATCH1";
-/// The most that is changed at once.
-pub const MOST: u64 = 64 * 1024 * 1024;
 
 /// The ranges that differ from the file, if it can be patched.
 pub fn plan(snapshot: &Snapshot) -> Result<Vec<Range<u64>>, String> {
@@ -48,8 +47,11 @@ pub fn plan(snapshot: &Snapshot) -> Result<Vec<Range<u64>>, String> {
         return Err(moved.into());
     }
     let total: u64 = out.iter().map(|range| range.end - range.start).sum();
-    if total > MOST {
-        return Err(format!("More than {} changed", text::length(MOST)));
+    if total > tuning::get().in_place {
+        return Err(format!(
+            "More than {} changed",
+            text::length(tuning::get().in_place)
+        ));
     }
     Ok(out)
 }

@@ -28,12 +28,13 @@ use crate::recovery::Log;
 use crate::rows::{Layout, Row};
 use crate::source::Folders;
 use crate::source::{How, Progress, Refusal, Source};
+use crate::tuning;
 use crate::{find::Finder, ops::Sel};
 
 mod many;
 mod work;
 
-pub use many::{MOST as MOST_SELS, Rect};
+pub use many::Rect;
 pub use work::Job;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -306,10 +307,6 @@ struct Place {
     rect: Option<Rect>,
 }
 
-const QUEUE: usize = 64;
-/// Of what the user typed while bytes are waited for; that is not dropped
-/// lightly.
-const INPUTS: usize = 4096;
 /// Why a key that changes the length does nothing in the hex view.
 const FIXED: &str = "Press Insert first to change the length";
 
@@ -394,14 +391,14 @@ impl Editor {
     ) -> io::Result<Self> {
         let pager = Pager::with_added(source, added, cache, host.clone())?;
         let doc = Document::restored(pager, pieces);
-        let mut first = vec![0; encoding::SAMPLE.min(doc.len() as usize)];
+        let mut first = vec![0; tuning::get().encoding_sample.min(doc.len() as usize)];
         let read = doc.snapshot().read_at(0, &mut first)?;
         first.truncate(read);
         Self::with(doc, &first, host)
     }
 
     fn with(doc: Document, first: &[u8], host: Host) -> io::Result<Self> {
-        let sample = &first[..first.len().min(encoding::SAMPLE)];
+        let sample = &first[..first.len().min(tuning::get().encoding_sample)];
         let guess = encoding::detect(sample);
         let (encoding, binary) = (guess.encoding, guess.binary);
         let start = mark(encoding, first);
@@ -941,7 +938,7 @@ impl Editor {
             *sum += more;
             return;
         }
-        if self.queue.len() < QUEUE {
+        if self.queue.len() < tuning::get().waiting_commands {
             self.queue.push_back(Task::View(view, command));
         }
     }
@@ -965,7 +962,9 @@ impl Editor {
             Guard::Refused => Some("This file is open for reading only"),
             Guard::Patched => Some(PATCHED),
             Guard::Working(_, true) => Some("The file can be edited when it is copied"),
-            _ if self.queue.len() >= INPUTS => Some("Not typed: the file does not answer"),
+            _ if self.queue.len() >= tuning::get().waiting_keys => {
+                Some("Not typed: the file does not answer")
+            }
             _ => None,
         }
     }
@@ -1590,7 +1589,7 @@ impl Editor {
                 self.past.clear();
                 let to = (
                     self.row_at(View::Text, row)?,
-                    column.min(crate::rows::MAX_ROW),
+                    column.min(tuning::get().row_characters),
                 );
                 let from = match self.place.rect {
                     Some(rect) if stays => rect.from,
@@ -1608,7 +1607,7 @@ impl Editor {
                 };
                 if sels.len() > 1 && sels.iter().any(on) {
                     sels.retain(|sel| !on(sel));
-                } else if sels.len() < MOST_SELS {
+                } else if sels.len() < tuning::get().most_selections {
                     sels.push(Sel::at(offset.min(self.len())));
                 }
                 self.set_sels(sels);
@@ -1876,7 +1875,7 @@ impl Editor {
     pub fn set_left(&mut self, view: View, left: usize) {
         let most = match view {
             View::Text if self.wrap => 0,
-            View::Text => crate::rows::MAX_ROW,
+            View::Text => tuning::get().row_characters,
             View::Hex => 256,
         };
         self.place.left[view as usize] = left.min(most);

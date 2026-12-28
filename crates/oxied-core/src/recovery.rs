@@ -29,17 +29,13 @@ use crate::pieces::{ADDED, ORIGINAL, Piece, Pieces};
 use crate::source::{
     Evidence, FileSource, Folders, How, Identify, Lasting, Origin, Progress, Source,
 };
+use crate::tuning;
 
 const MAGIC: &[u8; 8] = b"OXJRNL1\n";
 /// The most bytes in one record.
 const CHUNK: usize = 1024 * 1024;
 /// No record is longer; a larger number is damage.
 const LONGEST: usize = 256 * 1024 * 1024;
-/// A journal is written anew when it is longer than this and than three
-/// times what it began with.
-const LONG: u64 = 4 * 1024 * 1024;
-/// After a failure it is tried again.
-const AGAIN: Duration = Duration::from_secs(5);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -925,7 +921,10 @@ fn record_all(shared: &Shared, every: Duration) {
         while !*rung {
             let failed = !lock(&shared.orders).problems.is_empty() || writer.session.is_some();
             if failed {
-                let waited = shared.bell.sound.wait_timeout(rung, AGAIN);
+                let waited = shared
+                    .bell
+                    .sound
+                    .wait_timeout(rung, Duration::from_millis(tuning::get().journal_again));
                 rung = waited.unwrap_or_else(PoisonError::into_inner).0;
                 break;
             }
@@ -1090,7 +1089,8 @@ impl Writer<'_> {
         if let Some(journal) = self.journals.get_mut(&name.key)
             && !news.restart
             && !failed
-            && (journal.len < LONG || journal.len < journal.first.saturating_mul(3))
+            && (journal.len < tuning::get().journal
+                || journal.len < journal.first.saturating_mul(3))
         {
             let before = journal.len;
             journal.append(&news.splices, latest)?;
@@ -1664,7 +1664,7 @@ mod tests {
         let found = journals(&folder).unwrap();
         assert_eq!(found.len(), 1);
         assert!(found[0].generation > 1);
-        assert!(fs::metadata(&found[0].path).unwrap().len() < 3 * LONG);
+        assert!(fs::metadata(&found[0].path).unwrap().len() < 3 * tuning::get().journal);
         let recovered = recover(&folder, 6, None).unwrap();
         assert_eq!(content(&folder, &recovered).unwrap(), all(&document));
         assert!(!recovered.torn);

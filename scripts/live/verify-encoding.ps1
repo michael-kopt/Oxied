@@ -72,15 +72,15 @@ try {
     Check 'converting them changes only them' ((Bytes $mixed) -eq '78FF' + (Hex ([Text.Encoding]::ASCII.GetBytes("one`ntwo`nthree`nfour")))) (Bytes $mixed)
     Check 'the menu marks them' ((Marked 'Encoding/Convert Line Endings') -match 'LF') (Marked 'Encoding/Convert Line Endings')
     Chord 0x11 0x5A; Check 'undo brings them back' (Says 5 'Mixed') (Line)
-    Choose 390; Save
+    Options '%e'; Save
     Check 'a line break at the end can be added on saving' ((Bytes $mixed) -match '666F7572(0D)?0A$') (Bytes $mixed)
     $size = [IO.FileInfo]::new($mixed).Length; Chord 0x11 0x24; Keys 'y'; Save
     Check 'but only one' ([IO.FileInfo]::new($mixed).Length -eq $size + 1) (Bytes $mixed)
-    Choose 212; Choose 199
+    Choose 212; Options '%a28595'
     Check 'ANSI can mean another set' ((WaitFor { [M]::Items($main, 'Encoding')[0] -eq '*ANSI (ISO 8859-5)' })) ([M]::Items($main, 'Encoding')[0])
     $code = Quit; Check 'it closes cleanly' ($code -eq 0) "exit=$code"
     Launch -Keep; [void](WaitOpened 'mixed.txt')
-    Check 'also after the next start' ([M]::Items($main, 'Encoding')[0] -match 'ISO 8859-5' -and (Marked 'Encoding') -match 'End with') "$([M]::Items($main, 'Encoding')[0]) $(Marked 'Encoding')"
+    Check 'also after the next start' ([M]::Items($main, 'Encoding')[0] -match 'ISO 8859-5') "$([M]::Items($main, 'Encoding')[0]) $(Marked 'Encoding')"
     $code = Quit
 
     # Large enough for a file of its own, and stopped once.

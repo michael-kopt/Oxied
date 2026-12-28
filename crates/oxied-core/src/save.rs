@@ -15,12 +15,7 @@ use crate::pieces::ADDED;
 use crate::recovery::{Replacement, fresh};
 use crate::source::{FileSource, Identify, OnDisk, Progress, Source};
 use crate::text;
-
-/// What undo needs of an old file is copied up to this size. If it is more,
-/// the old file stays open, and takes its space until the tab is closed.
-const COPY_FOR_UNDO: u64 = 64 * 1024 * 1024;
-/// Left free on the disk.
-const SPARE: u64 = 1024 * 1024;
+use crate::tuning;
 
 /// What the frontend does with files.
 #[derive(Debug, Clone, Copy)]
@@ -117,7 +112,7 @@ fn each_chunk(
     progress: &Progress,
     mut work: impl FnMut(&[u8]) -> io::Result<()>,
 ) -> io::Result<()> {
-    let mut bytes = vec![0; 1024 * 1024];
+    let mut bytes = vec![0; tuning::get().copy_block];
     let mut at = range.start;
     while at < range.end {
         if progress.cancel.load(Ordering::Relaxed) {
@@ -147,7 +142,7 @@ fn write_beside(
     let folder = target.parent().ok_or_else(missing)?;
     let need = range.end - range.start;
     if let Some(free) = (files.free)(folder)
-        && free < need.saturating_add(SPARE)
+        && free < need.saturating_add(tuning::get().spare)
     {
         let (need, free) = (text::length(need), text::length(free));
         let why = format!("the disk has {free} free, but {need} are needed");
@@ -285,13 +280,13 @@ pub fn save(job: &Job) -> Result<Saved, Failure> {
 fn keep_for_undo(job: &Job) -> io::Result<Moved> {
     let mut moved = Moved::new();
     let total: u64 = job.old.iter().map(|range| range.end - range.start).sum();
-    if total > COPY_FOR_UNDO {
+    if total > tuning::get().undo_copy {
         return Ok(moved);
     }
     for range in &job.old {
         let mut at = range.start;
         while at < range.end {
-            let mut bytes = vec![0; (1024 * 1024).min((range.end - at) as usize)];
+            let mut bytes = vec![0; tuning::get().copy_block.min((range.end - at) as usize)];
             if job.snapshot.read_store(at, &mut bytes)? < bytes.len() {
                 return Err(io::ErrorKind::UnexpectedEof.into());
             }

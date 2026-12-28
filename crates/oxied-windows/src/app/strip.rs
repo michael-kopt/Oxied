@@ -29,7 +29,31 @@ pub enum Closed {
     No,
 }
 
+/// A path in lines that fit on a screen, as a long one has no spaces.
+fn lines(path: &str) -> String {
+    const MOST: usize = 100;
+    let mut out = String::new();
+    let mut line = 0;
+    for part in path.split_inclusive('\\') {
+        let count = part.chars().count();
+        if line > 0 && line + count > MOST {
+            out.push('\n');
+            line = 0;
+        }
+        out += part;
+        line += count;
+    }
+    out
+}
+
 impl App {
+    /// The full path of a tab, or the name when it has no file yet.
+    pub(super) fn tooltip(&self, index: usize) -> Option<Vec<u16>> {
+        let tabs = self.tabs.borrow();
+        let label = tabs.all().get(index)?.label();
+        Some(lines(&label).encode_utf16().collect())
+    }
+
     /// The menu of the tab at this point of the screen.
     pub(super) fn tab_menu(&self, x: i32, y: i32) {
         let Some(index) = self.strip.at(x, y) else {
@@ -312,5 +336,19 @@ impl App {
         };
         self.tab_menu(at.x, at.y);
         Some(LRESULT(0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_path_is_shown_in_lines() {
+        assert_eq!(lines(r"C:\a\b.txt"), r"C:\a\b.txt");
+        let long = format!(r"C:\{0}\{0}\b.txt", "x".repeat(90));
+        let shown = lines(&long);
+        assert_eq!(shown.lines().count(), 2);
+        assert_eq!(shown.replace('\n', ""), long);
     }
 }
