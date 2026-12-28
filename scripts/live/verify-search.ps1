@@ -66,7 +66,7 @@ try {
     $hash = (Get-FileHash $many).Hash; $length = [IO.FileInfo]::new($many).Length
     Launch $many; [void](WaitOpened 'many.txt'); Look 'cat' ''; $sw = [Diagnostics.Stopwatch]::StartNew(); BoxKeys $box '%o'
     $done = Says '4,194,304 matches' 60000; $count = $sw.ElapsedMilliseconds; Check 'four million matches are counted' $done (BoxText $box)
-    $sw.Restart(); BoxKeys $box '%ybird%a'; $asked = Asked 60000; $look = $sw.ElapsedMilliseconds; Check 'and shown before they are replaced' ($asked -and (Question) -match 'Replace 4,194,304 matches') "'$(Question)'"
+    $sw.Restart(); BoxKeys $box '%ybird%a'; $asked = Asked 60000; $look = $sw.ElapsedMilliseconds; Check 'and shown before they are replaced' ($asked -and (WaitFor { (Question) -match 'Replace 4,194,304 matches' })) "'$(Question)'"
     Answer 'y'; Check 'then replaced' (WaitFor { (Status)[1] -match ('^{0:N0} bytes' -f ($length + 4194304)) } 10000) (Line)
     $p.Refresh(); Write-Host "INFO $([Math]::Round($length / 1MB)) MB: counted in $count ms, replacements made in $look ms, $([Math]::Round($p.PrivateMemorySize64 / 1MB)) MB of memory"
     Chord $Ctrl 0x5A; Check 'and undone at once' ((WaitFor { (Title) -eq 'many.txt - Oxied' }) -and (Get-FileHash $many).Hash -eq $hash) (Title)

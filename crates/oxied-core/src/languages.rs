@@ -17,6 +17,9 @@ pub struct Language {
 const HASH: Option<&str> = Some("#");
 const XML: Option<(&str, &str)> = Some(("<!--", "-->"));
 
+const SLASHES: Option<&str> = Some("//");
+const STARS: Option<(&str, &str)> = Some(("/*", "*/"));
+
 const fn language(
     name: &'static str,
     names: &'static [&'static str],
@@ -32,12 +35,20 @@ const fn language(
 }
 
 /// The first is for files that are none of the others.
-pub static LANGUAGES: [Language; 11] = [
+pub static LANGUAGES: [Language; 17] = [
     language("Plain Text", &[], None, None),
+    language("Batch", &[".bat", ".cmd"], Some("rem"), None),
     language("EditorConfig", &[".editorconfig"], HASH, None),
     language("Git Ignore", &[".gitignore", ".gitattributes"], HASH, None),
     language("INI", &[".ini", ".cfg", ".inf", ".conf"], Some(";"), None),
+    language(
+        "JavaScript",
+        &[".js", ".mjs", ".cjs", ".jsx"],
+        SLASHES,
+        STARS,
+    ),
     language("JSON", &[".json"], None, None),
+    language("Lua", &[".lua"], Some("--"), Some(("--[[", "]]"))),
     language("Markdown", &[".md", ".markdown"], None, XML),
     language(
         "PowerShell",
@@ -45,8 +56,16 @@ pub static LANGUAGES: [Language; 11] = [
         HASH,
         Some(("<#", "#>")),
     ),
+    language("Python", &[".py", ".pyw", ".pyi"], HASH, None),
     language("Shell Script", &[".sh", ".bash", ".zsh"], HASH, None),
+    language("SQL", &[".sql"], Some("--"), STARS),
     language("TOML", &[".toml"], HASH, None),
+    language(
+        "TypeScript",
+        &[".ts", ".mts", ".cts", ".tsx"],
+        SLASHES,
+        STARS,
+    ),
     language(
         "XML",
         &[
@@ -111,6 +130,10 @@ mod tests {
         let name = |file| LANGUAGES[of_name(file)].name;
         assert_eq!(name("Setup.PS1"), "PowerShell");
         assert_eq!(name(".editorconfig"), "EditorConfig");
+        assert_eq!(name("a.js"), "JavaScript");
+        assert_eq!(name("a.json"), "JSON");
+        assert_eq!(name("a.d.ts"), "TypeScript");
+        assert_eq!(name("RUN.CMD"), "Batch");
         assert_eq!(name("notes.txt"), "Plain Text");
         assert_eq!(name("new 1"), "Plain Text");
     }

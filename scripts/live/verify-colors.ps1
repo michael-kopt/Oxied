@@ -49,6 +49,12 @@ $files = [ordered]@{
     'a.xml' = '<!-- remark --><part name="text">inner</part>\n', @{ '<!-- remark -->' = 'comment'; part = 'tag'; '"text"' = 'string'; name = 'constant'; inner = 'plain' }
     'a.md' = ('# Title\n- item with '+[char]96+'code'+[char]96+'\n> quote\n'), @{ Title = 'constant'; '-' = 'keyword'; item = 'plain'; code = 'string' }
     'a.ps1' = '# remark\nfunction Get-It { if ("text") { $x = 12 } }\n', @{ '# remark' = 'comment'; function = 'keyword'; 'Get-It' = 'entity'; '"text"' = 'string'; '$x' = 'variable'; '12' = 'constant' }
+    'a.py' = '# remark\ndef go(self):\n    return f"text {x}" + 12\n', @{ '# remark' = 'comment'; def = 'keyword'; go = 'entity'; self = 'variable'; '"text ' = 'string'; '{x}' = 'variable'; '12' = 'constant' }
+    'a.js' = ('// remark\nconst a = go(12, '+[char]96+'text ${b}'+[char]96+');\n'), @{ '// remark' = 'comment'; const = 'keyword'; go = 'entity'; '12' = 'constant'; text = 'string'; '${' = 'keyword'; b = 'plain' }
+    'a.ts' = '// remark\ninterface One { two: string }\nlet x = "text";\n', @{ '// remark' = 'comment'; interface = 'keyword'; One = 'entity'; string = 'constant'; two = 'plain'; '"text"' = 'string' }
+    'a.bat' = 'rem remark\n:label\nset A=12\necho not %B% "text"\n', @{ 'rem remark' = 'comment'; ':label' = 'entity'; set = 'keyword'; A = 'variable'; not = 'plain'; '%B%' = 'variable'; '"text"' = 'string' }
+    'a.lua' = '-- remark\nlocal a = go([[text]], 12)\n', @{ '-- remark' = 'comment'; local = 'keyword'; go = 'entity'; '[[text]]' = 'string'; '12' = 'constant' }
+    'a.sql' = "-- remark\nSELECT count(b) FROM c WHERE d = 'text' AND e = 12\n", @{ '-- remark' = 'comment'; SELECT = 'keyword'; count = 'entity'; "'text'" = 'string'; '12' = 'constant'; '=' = 'plain' }
     'a.sh' = '# remark\nif [ "text" ]; then B=$A; fi\n', @{ '# remark' = 'comment'; then = 'keyword'; '"text"' = 'string'; '$A' = 'variable' }
 }
 foreach ($name in @($files.Keys)) { [IO.File]::WriteAllText("$fx\$name", $files[$name][0].Replace('\n', "`n") + "`n`n") }

@@ -811,12 +811,24 @@ impl Work<'_> {
     fn comment(&mut self, range: Range<u64>, what: Comment, mark: &str) -> Done<()> {
         let sign = self.bytes(mark)?;
         let (with, space) = (self.bytes(&format!("{mark} "))?, self.bytes(" ")?);
+        // A mark that is a word, as `rem`, ends where the word does.
+        let tab = self.bytes("\t")?;
+        let name = mark.ends_with(char::is_alphabetic);
+        let marked = |text: &[u8]| {
+            let after = text.get(sign.len()..).unwrap_or_default();
+            text.get(..sign.len())
+                .is_some_and(|text| text.eq_ignore_ascii_case(&sign))
+                && (!name
+                    || after.is_empty()
+                    || after.starts_with(&space)
+                    || after.starts_with(&tab))
+        };
         let mut remove = what == Comment::Remove;
         if what == Comment::Toggle {
             remove = true;
             self.each_line(range.clone(), |work, _, content, _| {
                 let (first, last) = work.blanks(content);
-                if first < last && !content[first..].starts_with(&sign) {
+                if first < last && !marked(&content[first..]) {
                     remove = false;
                 }
                 Ok(())
@@ -831,7 +843,7 @@ impl Work<'_> {
             if !remove {
                 return work.edit(place..place, &with);
             }
-            if content[first..].starts_with(&sign) {
+            if marked(&content[first..]) {
                 let mut len = sign.len();
                 if content[first + len..].starts_with(&space) {
                     len += space.len();
@@ -1635,6 +1647,9 @@ mod tests {
         does(toggle.clone(), "<a\n\n  b>", "<# a\n\n  # b>");
         does(toggle.clone(), "<# a\n\n  #b>", "<a\n\n  b>");
         does(toggle, "<# a\nb>", "<# # a\n# b>");
+        let toggle = Op::Comment(Comment::Toggle, "rem");
+        does(toggle.clone(), "<REM a\nrem>", "<a\n>");
+        does(toggle, "<remove a>", "<rem remove a>");
         does(
             Op::Block(true, "<!--", "-->").clone(),
             "x|",

@@ -25,11 +25,12 @@ changes it.
 
 COLORS
 
-Files in these languages have colors: INI, EditorConfig, Git Ignore, JSON,
-Markdown, PowerShell, shell scripts, TOML, XML and YAML. The name of the file
-chooses the language, and the Language menu another one. In a large file the
-colors can come a moment after the text. Above 64 MB they are a guess from the
-lines near the ones you see, and lines of more than 32 KB have none.
+Files in these languages have colors: Batch, EditorConfig, Git Ignore, INI,
+JavaScript, JSON, Lua, Markdown, PowerShell, Python, shell scripts, SQL, TOML,
+TypeScript, XML and YAML. The name of the file chooses the language, and the
+Language menu another one. In a large file the colors can come a moment after
+the text. Above 64 MB they are a guess from the lines near the ones you see,
+and lines of more than 32 KB have none.
 
 What is not saved yet has a line below it, bytes that are no characters have a
 box, and matches of a search have a frame.
