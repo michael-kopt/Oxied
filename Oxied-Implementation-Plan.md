@@ -442,7 +442,7 @@ All 22 suites pass in the virtual machine, 641 checks, with 177 unit tests and t
 
 1.0.1 opens maximized (`window_maximized` in `ox.ini`), and the O of its icon is orange like rust.
 
-After 1.0.1:
+With 1.2.0:
 
 - [x] Colors for Batch, JavaScript, Lua, Python, SQL and TypeScript, and their comments in the comment commands. Values in f-strings and templates are told from the text around them.
 

@@ -1,3 +1,9 @@
+OXIED 1.2.0
+
+- Colors for Batch, JavaScript, Lua, Python, SQL and TypeScript. Values in
+  f-strings and templates stand out from the text around them
+- The comment commands know these languages, too
+
 OXIED 1.0.1
 
 - Opens maximized. When it is made smaller, it has the size in ox.ini, where
