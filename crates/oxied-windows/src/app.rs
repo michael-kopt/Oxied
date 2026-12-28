@@ -21,6 +21,7 @@ use oxied_core::settings::Settings;
 use oxied_core::source::{FileSource, OnDisk, Source};
 use oxied_core::tabs::{Opened, State, Tab, TabId, Tabs};
 use oxied_core::{APP_NAME, VERSION, hex, metrics, text};
+use windows::Win32::Foundation::POINT;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     CreateFontIndirectW, CreateSolidBrush, DeleteObject, FillRect, GetMonitorInfoW, HBRUSH, HDC,
@@ -33,7 +34,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Controls::{
     ICC_BAR_CLASSES, ICC_LISTVIEW_CLASSES, ICC_TAB_CLASSES, INITCOMMONCONTROLSEX,
-    InitCommonControlsEx, NMHDR, TCN_SELCHANGE,
+    InitCommonControlsEx, NM_CLICK, NMHDR, NMMOUSE, TCN_SELCHANGE,
 };
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
@@ -48,14 +49,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     ACCEL, AppendMenuW, CS_DBLCLKS, CW_USEDEFAULT, CheckMenuItem, CheckMenuRadioItem,
     CreateAcceleratorTableW, CreateMenu, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyAcceleratorTable, DestroyWindow, DispatchMessageW, EnableMenuItem, FALT, FCONTROL,
-    FSHIFT, FVIRTKEY, GA_ROOT, GWLP_USERDATA, GetAncestor, GetClientRect, GetForegroundWindow,
-    GetMenu, GetMenuState, GetMessageW, GetWindowLongPtrW, GetWindowRect, HICON, HMENU, IDC_ARROW,
-    IsChild, IsDialogMessageW, LoadCursorW, LoadIconW, MB_ICONERROR, MB_OK, MENU_ITEM_FLAGS,
-    MF_BYCOMMAND, MF_CHECKED, MF_ENABLED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING,
-    MF_UNCHECKED, MSG, MessageBoxW, MoveWindow, NONCLIENTMETRICSW, PostMessageW, PostQuitMessage,
-    RegisterClassExW, SPI_GETNONCLIENTMETRICS, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER,
-    SendMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
-    ShowWindow, TranslateAcceleratorW, TranslateMessage, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP,
+    FSHIFT, FVIRTKEY, GA_ROOT, GWLP_USERDATA, GetAncestor, GetClientRect, GetCursorPos,
+    GetForegroundWindow, GetMenu, GetMenuState, GetMessageW, GetSubMenu, GetWindowLongPtrW,
+    GetWindowRect, HICON, HMENU, IDC_ARROW, IsChild, IsDialogMessageW, LoadCursorW, LoadIconW,
+    MB_ICONERROR, MB_OK, MENU_ITEM_FLAGS, MF_BYCOMMAND, MF_CHECKED, MF_ENABLED, MF_GRAYED,
+    MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, MessageBoxW, MoveWindow,
+    NONCLIENTMETRICSW, PostMessageW, PostQuitMessage, RegisterClassExW, SPI_GETNONCLIENTMETRICS,
+    SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TPM_BOTTOMALIGN, TPM_RETURNCMD,
+    TrackPopupMenu, TranslateAcceleratorW, TranslateMessage, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP,
     WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES,
     WM_ERASEBKGND, WM_INITMENUPOPUP, WM_KEYDOWN, WM_NCDESTROY, WM_NOTIFY, WM_QUERYENDSESSION,
     WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER,
@@ -71,7 +73,8 @@ use crate::viewport::{
     self, Content, Viewport, WM_APP_CHANGED, WM_APP_ESCAPE, WM_APP_FOCUSED, WM_APP_PAINTED,
 };
 use crate::{
-    clipboard, dialog, file_dialog, goto, instance, menu_bar, message, panel, skin, timing,
+    clipboard, dialog, explorer, file_dialog, goto, instance, menu_bar, message, panel, skin,
+    timing,
 };
 
 mod convert;
@@ -237,7 +240,7 @@ struct App {
     asked: RefCell<Vec<(TabId, Instant)>>,
     painted: Cell<bool>,
     /// What the status bar shows.
-    told: RefCell<[String; 8]>,
+    told: RefCell<[String; 9]>,
     /// What the Encoding menu shows.
     encodings: RefCell<Option<convert::Shown>>,
     /// What is converted now.
@@ -584,12 +587,18 @@ fn message_font(dpi: u32) -> HFONT {
 }
 
 /// The parts of the status bar for a file.
-fn describe(path: String, editor: &Editor, found: Option<OnDisk>) -> [String; 8] {
+fn describe(path: String, editor: &Editor, found: Option<OnDisk>) -> [String; 9] {
     let (caret, len) = (editor.caret(), editor.len());
     let offset = format!("{} (0x{caret:X})", text::group_digits(caret));
     let position = match (editor.note(), editor.line()) {
         (Some(note), _) => note.to_string(),
-        (_, Some(line)) => format!("Line {}, offset {offset}", text::group_digits(line)),
+        (_, Some(line)) => {
+            let line = text::group_digits(line);
+            match editor.caret_column() {
+                Some(column) => format!("Line {line}, column {column}, offset {offset}"),
+                None => format!("Line {line}, offset {offset}"),
+            }
+        }
         _ => format!("Offset {offset}"),
     };
     let count = editor.selected_len();
@@ -633,12 +642,18 @@ fn describe(path: String, editor: &Editor, found: Option<OnDisk>) -> [String; 8]
         ends,
         state,
         mode.into(),
+        match editor.shown() {
+            Show::Both => "Split",
+            Show::One(View::Hex) => "Hex",
+            Show::One(View::Text) => "Text",
+        }
+        .into(),
     ]
 }
 
 impl App {
     fn create(hwnd: HWND, instance: HINSTANCE, setup: Setup) -> Result<Self> {
-        let palette = Palette::current();
+        let palette = Palette::current(setup.settings.theme);
         chrome::set_palette(palette);
         let woken = Arc::default();
         let settings = setup.settings;
@@ -755,6 +770,40 @@ impl App {
         let _ = unsafe { DeleteObject(old.into()) };
     }
 
+    fn refresh_theme(&self) {
+        let palette = Palette::current(self.settings.borrow().theme);
+        if palette != self.palette.get() {
+            self.apply_palette(palette);
+        }
+    }
+
+    /// A click on a part of the status bar opens the menu for what it says.
+    fn on_status(&self, part: usize) {
+        if self.editor().is_none() {
+            return;
+        }
+        let menu = match part {
+            2 => return self.on_command(GO_TO),
+            4 => "E&ncoding",
+            7 => return self.on_command(OVERWRITE),
+            8 => "&View",
+            _ => return,
+        };
+        self.refresh_menu();
+        // SAFETY: shows a part of the menu bar, which keeps it. No borrow is
+        // held while it is open.
+        let chosen = unsafe {
+            let sub = GetSubMenu(GetMenu(self.hwnd), menu::place(menu));
+            let mut at = POINT::default();
+            let _ = GetCursorPos(&mut at);
+            let flags = TPM_RETURNCMD | TPM_BOTTOMALIGN;
+            TrackPopupMenu(sub, flags, at.x, at.y, None, self.hwnd, None)
+        };
+        if let Ok(id @ 1..) = u16::try_from(chosen.0) {
+            self.on_command(id);
+        }
+    }
+
     fn apply_palette(&self, palette: Palette) {
         self.palette.set(palette);
         chrome::set_palette(palette);
@@ -800,13 +849,13 @@ impl App {
             let _ = MoveWindow(self.hex.0, 0, strip, hex, editor, true);
             let _ = MoveWindow(self.text.0, text, strip, area.right - text, editor, true);
             let mut right = area.right;
-            let mut edges = [-1; 8];
-            let widths = [0, 55, 165, 60, 140, 150, 250, 240];
+            let mut edges = [-1; 9];
+            let widths = [0, 50, 55, 165, 60, 140, 150, 330, 170];
             for (edge, width) in edges.iter_mut().rev().zip(widths) {
                 right = (right - scale(width)).max(0);
                 *edge = right;
             }
-            edges[7] = -1;
+            edges[8] = -1;
             self.status.set_parts(&edges);
         }
     }
@@ -1078,11 +1127,11 @@ impl App {
 
     fn refresh_status(&self) {
         let first = |text: String| {
-            let mut parts = <[String; 8]>::default();
+            let mut parts = <[String; 9]>::default();
             parts[0] = text;
             parts
         };
-        let parts: [String; 8] = {
+        let parts: [String; 9] = {
             let tabs = self.tabs.borrow();
             let path = tabs.active().map(Tab::label);
             let path = path.unwrap_or_default();
@@ -1138,6 +1187,7 @@ impl App {
         unsafe {
             let bar = GetMenu(self.hwnd);
             self.refresh_tab_commands(bar);
+            let listed = std::env::current_exe().is_ok_and(|exe| explorer::listed(&exe));
             let checks = {
                 let settings = self.settings.borrow();
                 [
@@ -1145,6 +1195,7 @@ impl App {
                     (SESSION, settings.session),
                     (menu::TAB_SPACES, settings.tab_spaces),
                     (menu::KEEP_HISTORY, settings.history),
+                    (menu::OPEN_WITH, listed),
                 ]
             };
             for (id, on) in checks {
@@ -1158,6 +1209,8 @@ impl App {
             let stops = oxied_core::rows::TABS;
             let tab = self.settings.borrow().tab;
             let tab = stops.iter().position(|&stop| stop == tab).unwrap_or(0) as u16;
+            let theme = self.settings.borrow().theme as u16;
+            radio(menu::THEME, menu::THEME + 2, menu::THEME + theme);
             let last = menu::TAB_WIDTH + stops.len() as u16 - 1;
             radio(menu::TAB_WIDTH, last, menu::TAB_WIDTH + tab);
             let conflict = self.active_id();
@@ -1864,6 +1917,12 @@ impl App {
             WM_NOTIFY => {
                 // SAFETY: WM_NOTIFY's lParam points to an NMHDR.
                 let header = unsafe { &*(lparam.0 as *const NMHDR) };
+                if header.hwndFrom == self.status.0 && header.code == NM_CLICK {
+                    // SAFETY: with this code it is an NMMOUSE.
+                    let mouse = unsafe { &*(lparam.0 as *const NMMOUSE) };
+                    self.on_status(mouse.dwItemSpec);
+                    return Some(LRESULT(1));
+                }
                 if header.hwndFrom != self.strip.0 || header.code != TCN_SELCHANGE {
                     return None;
                 }
@@ -2012,10 +2071,7 @@ impl App {
                 Some(LRESULT(0))
             }
             WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED => {
-                let palette = Palette::current();
-                if palette != self.palette.get() {
-                    self.apply_palette(palette);
-                }
+                self.refresh_theme();
                 None
             }
             WM_DESTROY => {

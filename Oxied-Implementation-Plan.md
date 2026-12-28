@@ -63,7 +63,7 @@ Use the workflow of Ferrum Navigator, with the same folders: `crates`, `docs`, `
 | Every change | Virtual machine and CI | Format, Clippy and packing on the development PC. Unit tests with `run-vm.ps1 -Names unit`. CI also runs the smoke test |
 | Every finished slice | Virtual machine | `build.ps1`, then `run-vm.ps1 -Names <suites>` for the suites concerned |
 | Every milestone | Virtual machine | All live suites. Record the date, results and deviations below the item in this plan |
-| Performance | Virtual machine, since M4 | `run-vm.ps1 -Names measure,measure-save,measure-views`. Results up to M3 are from the development PC and cannot be compared with these |
+| Performance | Virtual machine, since M4 | `run-vm.ps1 -Names measure,measure-save,measure-views,measure-load`. Results up to M3 are from the development PC and cannot be compared with these |
 | Release | Clean virtual machine snapshot | `verify-clean.ps1` with the packaged ZIP first, then all suites and section 6. A tag then makes a draft release, published by hand |
 | By hand | Development PC | Narrator, contrast theme, a real IME, several displays, removable drive |
 
@@ -368,8 +368,10 @@ All 18 suites pass in the virtual machine, 537 checks, with 163 unit tests and t
 
 ### M7 — Polish and release on Windows
 
-- [ ] Detect INI, TOML, `.editorconfig`, `.gitignore`, JSON, YAML, XML, Markdown, PowerShell and shell scripts from filenames or user choice. Highlight incrementally with restart checkpoints. If a pathological line exceeds the work budget, keep plain text usable.
-- [ ] Ship Light, Dark and Follow System. Use the two themes of Ferrum Navigator 1.2.0 with the values below. With a Windows contrast theme, use only system colors, as Ferrum does. Give the caret, selection, search matches, edited bytes and invalid bytes distinct cues beyond color.
+- [x] Detect INI, TOML, `.editorconfig`, `.gitignore`, JSON, YAML, XML, Markdown, PowerShell and shell scripts from filenames or user choice. Highlight incrementally with restart checkpoints. If a pathological line exceeds the work budget, keep plain text usable.
+  *(Done: `syntax.rs` goes through a line, `highlight.rs` through the file, on a thread of its own with a checkpoint every 32 KB. After an edit it goes on from the checkpoint before it. Text is shown first and gets its colors when they are there. Above 64 MB the colors are a guess from the lines nearby. Lines of more than 32 KB stay plain: one of 10 MB can be edited as before, and the line after it has colors.)*
+- [x] Ship Light, Dark and Follow System. Use the two themes of Ferrum Navigator 1.2.0 with the values below. With a Windows contrast theme, use only system colors, as Ferrum does. Give the caret, selection, search matches, edited bytes and invalid bytes distinct cues beyond color.
+  *(Done: Settings > Theme. Edited bytes have a line below them, invalid ones a box, matches a frame. A contrast theme was switched on and off while the program ran: the views use only colors of Windows, and so do the dialogs.)*
 
   | Role in Oxied | Light | Dark | Name in Ferrum's `tuning.rs` |
   |---|---|---|---|
@@ -398,11 +400,32 @@ All 18 suites pass in the virtual machine, 537 checks, with 163 unit tests and t
   | Heading | `#0550AE` | `#79C0FF`, as GitHub's `#1F6FEB` has only 3.9 |
   | Error | `#82071E` | `#F85149` |
 
-- [ ] Keep the layout compact. Show tabs and dirty indicators above the editor. Put offset, line/column, selection length, encoding, EOL and insert/overwrite state in the status bar. Allow changing encoding and view mode from there.
+- [x] Keep the layout compact. Show tabs and dirty indicators above the editor. Put offset, line/column, selection length, encoding, EOL and insert/overwrite state in the status bar. Allow changing encoding and view mode from there.
+  *(Done: A click on the encoding or the view opens its menu, one on the place asks where to go, and one on INS or OVR changes that.)*
 - [ ] Repeat the accessibility and input checks from M1 and M2 as a full regression pass. Test per-monitor DPI, Narrator, high contrast, Explorer integration, multiple files on launch and portable startup. Make file associations opt-in. Keep local recovery paths visible to users of portable builds.
+  *(Done but for Narrator, a real input method and several displays. The suite `access` reads the views and the names of all fields through UI Automation, as Narrator does. The suite `dpi` changes the scaling to 125 % and 150 % while the program runs. "Open with" is an entry in Settings that is off at first and can be taken back without a trace; no file type is taken over. Ctrl+Left and Ctrl+Right were missing and go from word to word now. The README says where recovery data is and what to do with it.)*
 - [ ] Package a release ZIP with `ox.exe`, licenses, third-party notices, shortcut reference, recovery instructions, limitations and checksums. Follow Ferrum's signing decision unless a certificate becomes available: ship 1.0 unsigned, with a build attestation, and explain in the README the SmartScreen warning, how to compare the checksum, and that Smart App Control may block the program. Repeat the release scenario on a second Windows machine.
+  *(The ZIP is made, and starts in a Windows without developer tools. Open: the attestation needs a first run on GitHub, and the scenario a second machine.)*
 
 **Exit check.** Pass sections 5 and 6. Document measured results and deviations. Resolve known data-loss defects before publishing.
+
+**State of the exit check.** Section 6 passes in the virtual machine, as the suite `scenario`. Section 5 was measured there on 28 December 2026, on an i9-13980HX, at 60 Hz and without a graphics card, with a window of 3038 x 979 pixels. Real data was a file of 24 GB without holes, as the disk has no room for more, dropped from the cache of Windows before; the PC below can still have parts of it.
+
+| Measurement | Target | Result | |
+|---|---|---|---|
+| Warm launch, 20 times | median 200 ms | 98 ms empty, 197 ms to the bytes of a file | met, just so with a file |
+| First bytes in an open window, 24 GB | median 100 ms | 28 ms, 96 ms at worst | met; 100 GB and 1 TB not tried |
+| Random jump, 200 offsets in 24 GB | 95 % under 20 ms | 83 ms median, 150 ms at 95 % | **missed** in the machine |
+| Typing while another tab searches 24 GB | 95 % under 33 ms | 5 ms median, 29 ms at 95 % | met |
+| Scrolling for 30 s | 120 Hz | 39 paints a second, a third of them longer than 8.3 ms | **cannot be judged** there |
+| Private memory | 50 MB idle, cache 128 MB | 12 MB with a small file, 37 MB with ten tabs, 99 to 132 MB after going through large files | met |
+| Recovery | 2 s | the suites `session` and `crash` | met |
+
+- **Jumps and scrolling.** The time is in painting, not in reading: a page is read in 0.6 ms. The machine paints without a graphics card. On the development PC the same jump took 6 ms, 10 ms at 95 % (M3), and scrolling reached 117 paints a second. The machine gave the same numbers in M4, so M7 made nothing slower. The targets have to be measured again on a PC with a display of 120 Hz.
+- **Known loss of data:** none.
+- **Before 1.0:** the scenario on a second Windows machine, Narrator, a real input method, two displays with different scaling, the speed on a real display, and a first run of the workflows on GitHub.
+
+All 22 suites pass in the virtual machine, 641 checks, with 177 unit tests and the package.
 
 ## 4. Native macOS release — M8
 

@@ -60,6 +60,7 @@ F11                 Values at the caret
 Alt+Z               Wrap lines
 
 Arrows              Move the caret
+Ctrl+Left, Right    To the previous word, the next one
 Page Up, Page Down  Move by a page
 Home, End           Start and end of the row
 Ctrl+Home, Ctrl+End Start and end of the file

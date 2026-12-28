@@ -10,7 +10,7 @@ Assert-TestPath $Root
 & (Join-Path $PSScriptRoot 'make-fixtures.ps1') | Out-Null
 Add-Type @'
 using System; using System.Runtime.InteropServices;
-public static class M {
+public static class MV {
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int how);
     [DllImport("user32.dll")] public static extern IntPtr GetLastActivePopup(IntPtr h);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendDlgItemMessageW(IntPtr h, int id, uint m, IntPtr w, string l);
@@ -42,11 +42,11 @@ function Get-Times([string]$event) { @(Get-Content $log) -match "^$event " | For
 function Open-Logged([string]$path) {
     Remove-Item $log -Force -ErrorAction SilentlyContinue
     $env:OXIED_TIMINGS = $log; Launch $path; $env:OXIED_TIMINGS = $null
-    [void](WaitOpened (Split-Path $path -Leaf)); [void][M]::ShowWindow($main, 3); Start-Sleep -Milliseconds 700
+    [void](WaitOpened (Split-Path $path -Leaf)); [void][MV]::ShowWindow($main, 3); Start-Sleep -Milliseconds 700
 }
 function Reset-Log { [IO.File]::Open($log, 'Truncate', 'Write', 'ReadWrite').Close() }
 function Measure-Scroll([string]$what, $view) {
-    Reset-Log; [M]::Scroll($view, $Seconds); Start-Sleep -Milliseconds 200
+    Reset-Log; [MV]::Scroll($view, $Seconds); Start-Sleep -Milliseconds 200
     $paints = Get-Times 'paint'; Row $what $paints ('{0:n0} paints a second' -f ($paints.Count / $Seconds))
 }
 try {
@@ -63,9 +63,9 @@ try {
     $random = [Random]::new(1)
     foreach ($i in 1..$Jumps) {
         [void][W]::PostMessage($main, 0x111, 107, 0)
-        if (-not (WaitFor { $script:box = [M]::GetLastActivePopup($main); $box -ne $main } 2000)) { throw 'no dialog' }
-        [void][M]::SendDlgItemMessageW($box, 100, 12, 0, "$($random.NextInt64(200MB))"); [void][W]::PostMessage($box, 0x111, 1, 0)
-        if (-not (WaitFor { [M]::GetLastActivePopup($main) -eq $main } 2000)) { throw 'the dialog stays' }
+        if (-not (WaitFor { $script:box = [MV]::GetLastActivePopup($main); $box -ne $main } 2000)) { throw 'no dialog' }
+        [void][MV]::SendDlgItemMessageW($box, 100, 12, 0, "$($random.NextInt64(200MB))"); [void][W]::PostMessage($box, 0x111, 1, 0)
+        if (-not (WaitFor { [MV]::GetLastActivePopup($main) -eq $main } 2000)) { throw 'the dialog stays' }
     }
     Start-Sleep -Milliseconds 200
     $times = Get-Times 'visible'; Row 'A random jump, until painted' $times "$($times.Count) jumps"

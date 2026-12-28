@@ -27,8 +27,12 @@ An early build. Not for daily use: keep copies of files that matter.
   crash; undo starts anew then
 - Notices when another program changes an open file
 - Tabs can be moved, pinned and renamed; a menu closes several at once
-- Light and Dark follow Windows in all windows; contrast themes are respected
+- Colors for ten languages; marks for what is not saved and for bad characters
+- Light, Dark or as Windows, in all windows; contrast themes are respected
+- Can be shown in "Open with" of Explorer, if you want
 
-Not there yet: colors for languages.
-Matches of more than 64 KB are not found.
-In text, a line of more than 4,096 characters continues on the next row.
+What it cannot do:
+- Undo does not reach back before the last start.
+- Files on network drives were not tested.
+- Matches of more than 64 KB are not found.
+- In text, a line of more than 4,096 characters continues on the next row.

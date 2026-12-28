@@ -12,6 +12,8 @@ mod clipboard;
 mod dialog;
 mod draw;
 #[cfg(windows)]
+mod explorer;
+#[cfg(windows)]
 mod file_dialog;
 #[cfg(windows)]
 mod files;

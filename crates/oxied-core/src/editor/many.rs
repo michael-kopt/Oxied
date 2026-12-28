@@ -7,6 +7,17 @@ use crate::ops::Sel;
 /// More carets than anybody can follow; every key moves all of them.
 pub const MOST: usize = 20_000;
 
+/// Steps to the next word at most; a longer one takes several key presses.
+const FAR: usize = 4096;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Class {
+    Break,
+    Space,
+    Word,
+    Sign,
+}
+
 /// Two corners: the start of a row and a column, which may be past its end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rect {
@@ -195,8 +206,8 @@ impl Editor {
         let page = self.sizes[view as usize].rows.saturating_sub(1).max(1) as i64;
         let (row, column) = &mut rect.to;
         match to {
-            Move::Left => *column = column.saturating_sub(1),
-            Move::Right => *column = (*column + 1).min(crate::rows::MAX_ROW),
+            Move::Left | Move::WordLeft => *column = column.saturating_sub(1),
+            Move::Right | Move::WordRight => *column = (*column + 1).min(crate::rows::MAX_ROW),
             Move::Up => *row = self.step(view, *row, -1)?,
             Move::Down => *row = self.step(view, *row, 1)?,
             Move::PageUp => *row = self.step(view, *row, -page)?,
@@ -607,6 +618,63 @@ impl Editor {
 
     pub fn set_language(&mut self, language: usize) {
         self.language = language;
+        self.colors = RefCell::default();
+    }
+
+    /// What the character in these bytes is, for moving by words.
+    fn class(&self, range: Range<u64>) -> Result<Class, Miss> {
+        let bytes = self
+            .doc
+            .read(range.start, (range.end - range.start) as usize)?;
+        let text = encoding::text(self.encoding, &bytes);
+        Ok(match text.chars().next() {
+            None | Some('\r' | '\n') => Class::Break,
+            Some(c) if c.is_whitespace() => Class::Space,
+            Some(c) if crate::find::is_word(c) => Class::Word,
+            Some(_) => Class::Sign,
+        })
+    }
+
+    /// Where the next word starts; the end of a line is a stop, too.
+    pub(super) fn word_right(&self) -> Result<u64, Miss> {
+        let (layout, len) = (self.layout(), self.len());
+        let (mut at, mut last) = (self.place.caret, None);
+        for _ in 0..FAR {
+            if at >= len {
+                break;
+            }
+            let next = layout.after(&self.doc, at)?;
+            let class = self.class(at..next)?;
+            match (last, class) {
+                (None, Class::Break) => return Ok(next),
+                (Some(_), Class::Break) => break,
+                (Some(last), class) if class != last && class != Class::Space => break,
+                _ => {}
+            }
+            (at, last) = (next, Some(class));
+        }
+        Ok(at)
+    }
+
+    /// Where this word starts, or the one before it.
+    pub(super) fn word_left(&self) -> Result<u64, Miss> {
+        let layout = self.layout();
+        let (mut at, mut last) = (self.place.caret, None);
+        for _ in 0..FAR {
+            if at <= self.start {
+                break;
+            }
+            let next = layout.before(&self.doc, at)?;
+            let class = self.class(next..at)?;
+            match (last, class) {
+                (None, Class::Break) => return Ok(next),
+                (Some(_), Class::Break) => break,
+                (Some(last), class) if class != last && last != Class::Space => break,
+                _ => {}
+            }
+            (at, last) = (next, Some(class));
+        }
+        Ok(at)
     }
 
     /// The word that has the caret or ends at it, and where it is.

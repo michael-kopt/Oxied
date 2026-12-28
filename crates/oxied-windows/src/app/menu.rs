@@ -98,6 +98,10 @@ pub const DIFFERENCES: u16 = 575;
 pub const NAME_MARK: u16 = 576;
 pub const MARK_LIST: u16 = 577;
 
+/// Followed by the others: as Windows, light, dark.
+pub const THEME: u16 = 580;
+pub const OPEN_WITH: u16 = 583;
+
 /// The name of a command in `ox.ini`, and its usual keys.
 const KEYS: &[(u16, &str, &str)] = &[
     (NEW, "new", "Ctrl+N"),
@@ -604,10 +608,21 @@ const BAR: &[(&str, &[Entry])] = &[
     (
         "Se&ttings",
         &[
+            Sub(
+                "The&me",
+                &[
+                    Do(THEME, "As &Windows"),
+                    Do(THEME + 1, "&Light"),
+                    Do(THEME + 2, "&Dark"),
+                ],
+            ),
+            Line,
             Entry::Numbers(TAB_WIDTH, "&Tab Width", &STOPS),
             Do(TAB_SPACES, "Indent with &Spaces"),
             Line,
             Do(KEEP_HISTORY, "Keep Clipboard &History"),
+            Line,
+            Do(OPEN_WITH, "Show in \"&Open with\" of Explorer"),
             Line,
             Do(EDIT_SETTINGS, "&Edit Settings and Shortcuts"),
         ],
@@ -625,6 +640,12 @@ const BAR: &[(&str, &[Entry])] = &[
     ),
     ("&Help", &[Do(ABOUT, "&About Oxied")]),
 ];
+
+/// Where the bar has the menu with this label.
+pub fn place(label: &str) -> i32 {
+    let place = BAR.iter().position(|(name, _)| *name == label);
+    place.map_or(-1, |place| place as i32)
+}
 
 /// The ids of a menu, for what is common to all of them.
 fn ids(entries: &[Entry], out: &mut Vec<u16>) {

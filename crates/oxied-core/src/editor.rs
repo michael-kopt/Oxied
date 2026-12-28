@@ -4,6 +4,7 @@
 //! Commands never wait for the disk. One that needs bytes that are not there
 //! yet stays in a queue, with everything after it, until they are.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io;
 use std::ops::Range;
@@ -17,7 +18,9 @@ use crate::document::Moved;
 use crate::document::{Change, Document, Edit, Kind, Reading, Snapshot};
 use crate::encoding::{self, Encoding};
 use crate::hex::Format;
+use crate::highlight::{Color, Highlighter};
 use crate::jump::Jump;
+use crate::languages::LANGUAGES;
 use crate::lines::{Found, LineIndex};
 use crate::pages::{Bytes, Cache, Host, Miss, Pager};
 use crate::pieces::Pieces;
@@ -61,6 +64,9 @@ pub enum Show {
 pub enum Move {
     Left,
     Right,
+    /// To the start of a word, in the text view; elsewhere one step.
+    WordLeft,
+    WordRight,
     Up,
     Down,
     PageUp,
@@ -271,6 +277,10 @@ pub struct Frame {
     pub rect_right: bool,
     /// Matches of what is searched for.
     pub hits: Vec<Range<u64>>,
+    /// Parts of the text that have a color in its language.
+    pub colors: Vec<Color>,
+    /// What is not as it was saved.
+    pub edited: Vec<Range<u64>>,
     /// Lines with a bookmark.
     pub marks: Vec<u64>,
     /// The keyboard is in the character column.
@@ -315,6 +325,8 @@ pub struct Editor {
     revision: u64,
     host: Host,
     index: Option<LineIndex>,
+    /// Made when a text in a language is first shown.
+    colors: RefCell<Option<Highlighter>>,
     encoding: Encoding,
     unsure: bool,
     start: u64,
@@ -417,6 +429,7 @@ impl Editor {
             tab: crate::rows::TAB,
             spaces: false,
             language: 0,
+            colors: RefCell::default(),
             locked: false,
             marks: Vec::new(),
             chars: false,
@@ -576,6 +589,9 @@ impl Editor {
         if let Some(index) = &self.index {
             index.edit(Arc::new(self.doc.snapshot()), &[]);
         }
+        if let Some(colors) = self.colors.get_mut() {
+            colors.edit(Arc::new(self.doc.snapshot()), &[]);
+        }
     }
 
     /// What the user has to be asked, once.
@@ -709,6 +725,7 @@ impl Editor {
         self.start = reading.start;
         self.line_break = reading.line_break;
         self.index = None;
+        self.colors = RefCell::default();
         self.line = None;
         self.count_lines();
     }
@@ -760,6 +777,23 @@ impl Editor {
     /// The number of the caret's line, once it is known.
     pub fn line(&self) -> Option<u64> {
         self.index.as_ref()?.line_at(self.place.caret)
+    }
+
+    /// The column of the caret in its line, from 1. `None` when the text is
+    /// not shown, not read yet, or the line is very long.
+    pub fn caret_column(&self) -> Option<usize> {
+        if !self.shows(View::Text) {
+            return None;
+        }
+        let layout = Layout {
+            wrap: None,
+            ..self.layout()
+        };
+        let caret = self.place.caret;
+        let (start, _) = layout.line_start(&self.doc, caret).ok()?;
+        let row = layout.row(&self.doc, start).ok()?;
+        let here = row.has(caret, self.len());
+        here.then(|| row.column(row.cell(caret)) + self.place.pad + 1)
     }
 
     /// Bytes whose lines are counted. `None` when that is done or not needed.
@@ -847,6 +881,7 @@ impl Editor {
         self.start = mark(encoding, &head);
         self.line_break = encoding::line_break(encoding, &head);
         self.index = None;
+        self.colors = RefCell::default();
         self.line = None;
         self.count_lines();
         self.realign();
@@ -1347,6 +1382,7 @@ impl Editor {
         let top = moved(top);
         let changes = self.doc.convert(range, &rewrite.parts, marks, readings);
         self.index = None;
+        self.colors = RefCell::default();
         self.changed(&changes);
         self.read_as(reading);
         self.drop_many();
@@ -1463,6 +1499,9 @@ impl Editor {
             moved(scope.start)..end
         };
         self.scope = self.scope.take().map(inside);
+        if let Some(colors) = self.colors.get_mut() {
+            colors.edit(Arc::new(self.doc.snapshot()), changes);
+        }
         if let Some(index) = &self.index {
             let source = Arc::new(self.doc.snapshot());
             match changes {
@@ -1516,6 +1555,8 @@ impl Editor {
                 Command::Move(
                     Move::Left
                         | Move::Right
+                        | Move::WordLeft
+                        | Move::WordRight
                         | Move::Up
                         | Move::Down
                         | Move::RowStart
@@ -1735,10 +1776,12 @@ impl Editor {
         Ok(match (to, view) {
             (Move::Start, _) => first,
             (Move::End, _) => len,
-            (Move::Left, View::Hex) => caret.saturating_sub(1),
-            (Move::Right, View::Hex) => (caret + 1).min(len),
+            (Move::Left | Move::WordLeft, View::Hex) => caret.saturating_sub(1),
+            (Move::Right | Move::WordRight, View::Hex) => (caret + 1).min(len),
             (Move::Left, View::Text) => self.layout().before(&self.doc, caret)?,
             (Move::Right, View::Text) => self.layout().after(&self.doc, caret)?,
+            (Move::WordLeft, View::Text) => self.word_left()?,
+            (Move::WordRight, View::Text) => self.word_right()?,
             (Move::RowStart, _) => self.caret_row(view)?,
             (_, View::Hex) => {
                 let row = self.row_at(view, caret)?;
@@ -1914,6 +1957,12 @@ impl Editor {
             rect_right: self.place.rect.is_some_and(|rect| rect.to.1 >= rect.from.1),
             rect: self.place.rect.filter(|_| text).map(Rect::columns),
             hits: self.hits(top, bottom.saturating_add(1)),
+            colors: if text {
+                self.colors(top..bottom)
+            } else {
+                Vec::new()
+            },
+            edited: self.doc.edited(top..bottom.saturating_add(1).min(len)),
             marks: marks.collect(),
             chars: view == View::Hex && self.chars,
             left: self.place.left[view as usize],
@@ -1924,6 +1973,24 @@ impl Editor {
             len,
             complete,
         }
+    }
+
+    fn colors(&self, range: Range<u64>) -> Vec<Color> {
+        let language = LANGUAGES.get(self.language);
+        let Some(language) = language.filter(|_| self.language > 0) else {
+            return Vec::new();
+        };
+        let mut colors = self.colors.borrow_mut();
+        if colors.is_none() {
+            let source = Arc::new(self.doc.snapshot());
+            let host = self.host.clone();
+            *colors =
+                Highlighter::start(source, self.encoding, self.start, language.name, host).ok();
+        }
+        colors
+            .as_ref()
+            .map(|one| one.colors(range))
+            .unwrap_or_default()
     }
 
     /// Reads nothing more for this file until it is shown again.
@@ -2890,6 +2957,18 @@ mod tests {
             if rig.editor.shows(view) {
                 rig.until(|editor| editor.frame(view).hits == [101..104]);
             }
+        }
+    }
+
+    #[test]
+    fn the_caret_goes_from_word_to_word() {
+        let mut rig = open("  one two_2, (é)\r\n\tx".into(), 99);
+        let stops = [2, 6, 11, 13, 14, 16, 17, 19, 20, 21, 21];
+        for at in stops {
+            assert_eq!(rig.key(Move::WordRight), at);
+        }
+        for at in [20, 19, 17, 16, 14, 13, 11, 6, 2, 0, 0] {
+            assert_eq!(rig.key(Move::WordLeft), at);
         }
     }
 

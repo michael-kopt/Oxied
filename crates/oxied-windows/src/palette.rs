@@ -3,7 +3,9 @@
 
 use std::ffi::c_void;
 
-use oxied_core::theme::{self, Colors};
+use oxied_core::settings::Theme;
+use oxied_core::syntax::Kind as Part;
+use oxied_core::theme::{self, Colors, Syntax};
 use windows::Win32::Foundation::{COLORREF, HWND};
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
@@ -39,11 +41,16 @@ pub struct Palette {
     /// The ground of a match, and the text on it.
     pub found: COLORREF,
     pub found_text: COLORREF,
+    pub edited: COLORREF,
+    pub invalid: COLORREF,
+    /// Not with a contrast theme.
+    syntax: Option<&'static Syntax>,
 }
 
 impl Palette {
-    /// What Windows is set to now.
-    pub fn current() -> Self {
+    /// What the user chose, or else what Windows is set to now. A contrast
+    /// theme always counts.
+    pub fn current(theme: Theme) -> Self {
         if high_contrast() {
             Self {
                 kind: Kind::Contrast,
@@ -57,15 +64,18 @@ impl Palette {
                 selected: system(COLOR_HIGHLIGHTTEXT),
                 found: system(COLOR_WINDOWTEXT),
                 found_text: system(COLOR_WINDOW),
+                edited: system(COLOR_WINDOWTEXT),
+                invalid: system(COLOR_WINDOWTEXT),
+                syntax: None,
             }
-        } else if windows_is_dark() {
-            Self::from_colors(Kind::Dark, &theme::DARK)
+        } else if theme == Theme::Dark || theme == Theme::System && windows_is_dark() {
+            Self::from_colors(Kind::Dark, &theme::DARK, &theme::DARK_SYNTAX)
         } else {
-            Self::from_colors(Kind::Light, &theme::LIGHT)
+            Self::from_colors(Kind::Light, &theme::LIGHT, &theme::LIGHT_SYNTAX)
         }
     }
 
-    fn from_colors(kind: Kind, colors: &Colors) -> Self {
+    fn from_colors(kind: Kind, colors: &Colors, syntax: &'static Syntax) -> Self {
         Self {
             kind,
             ground: from_rgb(colors.ground),
@@ -78,7 +88,15 @@ impl Palette {
             selected: from_rgb(colors.selected),
             found: from_rgb(colors.found),
             found_text: from_rgb(colors.selected),
+            edited: from_rgb(colors.edited),
+            invalid: from_rgb(colors.invalid),
+            syntax: Some(syntax),
         }
+    }
+
+    /// The color of a part of a text in a language.
+    pub fn part(&self, part: Part) -> COLORREF {
+        self.syntax.map_or(self.text, |all| from_rgb(all.of(part)))
     }
 
     pub fn is_dark(&self) -> bool {

@@ -287,7 +287,11 @@ impl Drop for LineIndex {
 
 /// The ends of the line breaks in `bytes[..limit]`, whose last unit may need
 /// the unit after it: a CR counts only if no LF follows.
-fn breaks(encoding: Encoding, bytes: &[u8], limit: usize) -> impl Iterator<Item = usize> + '_ {
+pub(crate) fn breaks(
+    encoding: Encoding,
+    bytes: &[u8],
+    limit: usize,
+) -> impl Iterator<Item = usize> + '_ {
     let unit = encoding.unit();
     (0..limit).step_by(unit).filter_map(move |at| {
         match encoding.unit_at(bytes, at)? {

@@ -315,6 +315,29 @@ impl Document {
         out
     }
 
+    /// What in this range was put in since the file was opened or saved.
+    pub fn edited(&self, range: Range<u64>) -> Vec<Range<u64>> {
+        let mut at = range.start;
+        let mut out: Vec<Range<u64>> = Vec::new();
+        // In a new tab everything is, which needs no telling.
+        if self.pager.source().is_empty() {
+            return out;
+        }
+        for piece in self.pieces.parts(range) {
+            let end = at + piece.len;
+            // Bytes of an older file are there after undoing past a save.
+            let base = self.pager.base();
+            if !(base..base + ORIGINAL).contains(&piece.start) {
+                match out.last_mut() {
+                    Some(last) if last.end == at => last.end = end,
+                    _ => out.push(at..end),
+                }
+            }
+            at = end;
+        }
+        out
+    }
+
     pub fn saving(&self) -> bool {
         self.saving.is_some()
     }
@@ -737,6 +760,7 @@ impl Source for Snapshot {
 }
 
 #[cfg(test)]
+#[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
     use crate::pages::{Cache, Host};
@@ -772,6 +796,23 @@ mod tests {
             self.0 ^= self.0 << 17;
             self.0 % limit.max(1)
         }
+    }
+
+    #[test]
+    fn what_was_put_in_is_known_until_it_is_saved() {
+        let mut document = document(b"0123456789".to_vec());
+        assert!(document.edited(0..10).is_empty());
+        put(&mut document, 2..3, b"ab", Kind::Alone);
+        put(&mut document, 4..4, b"c", Kind::Alone);
+        put(&mut document, 9..10, b"", Kind::Alone);
+        // What comes after them is only somewhere else.
+        let all = 0..document.len();
+        assert_eq!(document.edited(all), [2..5]);
+        assert_eq!(document.edited(3..4), [3..4]);
+        for _ in 0..3 {
+            document.undo();
+        }
+        assert!(document.edited(0..10).is_empty());
     }
 
     #[test]

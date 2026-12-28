@@ -13,6 +13,7 @@ use oxied_core::metrics;
 use oxied_core::ops::Op;
 use oxied_core::pages::Miss;
 use oxied_core::rows::{MAX_ROW, Row};
+use oxied_core::syntax::Span;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_PIXEL_FORMAT,
@@ -44,17 +45,17 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DBLCLKS, CreateCaret, CreateWindowExW, DefWindowProcW, DestroyCaret, GWLP_USERDATA,
     GetCaretPos, GetClientRect, GetCursorPos, GetParent, GetScrollInfo, GetWindowLongPtrW,
-    IDC_IBEAM, KillTimer, LoadCursorW, PostMessageW, RegisterClassExW, SB_BOTTOM, SB_HORZ,
-    SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP,
-    SB_VERT, SCROLLINFO, SIF_ALL, SIF_DISABLENOSCROLL, SIF_TRACKPOS, SPI_GETWHEELSCROLLLINES,
-    SW_HIDE, SW_INVALIDATE, SW_SHOWNA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ScrollWindowEx,
-    SendMessageW, SetCaretPos, SetTimer, SetWindowLongPtrW, ShowCaret, ShowWindow,
-    SystemParametersInfoW, WINDOW_EX_STYLE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_DESTROY,
-    WM_DROPFILES, WM_ERASEBKGND, WM_GETOBJECT, WM_HSCROLL, WM_IME_COMPOSITION,
-    WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WM_VSCROLL, WNDCLASSEXW,
-    WS_CHILD, WS_CLIPSIBLINGS, WS_HSCROLL, WS_VSCROLL,
+    IDC_IBEAM, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, RegisterClassExW, SB_BOTTOM,
+    SB_HORZ, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK,
+    SB_TOP, SB_VERT, SCROLLINFO, SIF_ALL, SIF_DISABLENOSCROLL, SIF_TRACKPOS,
+    SPI_GETWHEELSCROLLLINES, SW_HIDE, SW_INVALIDATE, SW_SHOWNA,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ScrollWindowEx, SendMessageW, SetCaretPos, SetTimer,
+    SetWindowLongPtrW, ShowCaret, ShowWindow, SystemParametersInfoW, WINDOW_EX_STYLE, WM_APP,
+    WM_CAPTURECHANGED, WM_CHAR, WM_DESTROY, WM_DROPFILES, WM_ERASEBKGND, WM_GETOBJECT, WM_HSCROLL,
+    WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION,
+    WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_SIZE, WM_SYSKEYDOWN,
+    WM_TIMER, WM_VSCROLL, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_HSCROLL, WS_VSCROLL,
 };
 use windows::core::{PCWSTR, Result, w};
 
@@ -164,6 +165,12 @@ struct Part {
     dim: bool,
     /// The characters that are selected or found.
     marked: Vec<Mark>,
+    /// Those that have a color in the language of the text.
+    colors: Vec<Span>,
+    /// Those that are not saved.
+    edited: Vec<Range<usize>>,
+    /// Bytes that are no text.
+    invalid: Vec<Range<usize>>,
 }
 
 /// One row as it is painted.
@@ -393,15 +400,23 @@ impl Viewport {
 
     /// Something was asked for now; its time counts until it is painted.
     pub fn asked(&self) {
-        if let Some(state) = state(self.0) {
+        // SAFETY: asks about our own window. A hidden one would only answer
+        // when it is shown.
+        let shown = unsafe { IsWindowVisible(self.0) }.as_bool();
+        if shown && let Some(state) = state(self.0) {
             state.asked.set(Some(Instant::now()));
         }
     }
 
     /// Paints again if something was missing the last time.
     pub fn arrived(&self) {
+        // The colors of a language come later than the text.
+        let colored = |state: &State| {
+            let editor = state.editor();
+            state.view == View::Text && editor.is_some_and(|e| e.borrow().language() > 0)
+        };
         if let Some(state) = state(self.0)
-            && state.missing.get()
+            && (state.missing.get() || colored(state))
         {
             state.renew(self.0);
         }
@@ -802,6 +817,8 @@ impl State {
                 self.command(hwnd, Command::Scroll(by));
                 return true;
             }
+            VK_LEFT if ctrl => Move::WordLeft,
+            VK_RIGHT if ctrl => Move::WordRight,
             VK_LEFT => Move::Left,
             VK_RIGHT => Move::Right,
             VK_UP => Move::Up,
@@ -1197,7 +1214,22 @@ impl State {
                         }
                         let near = |hit: &&Range<u64>| hit.end > row.start && hit.start < row.next;
                         let found = frame.hits.iter().filter(near).map(|hit| row.span(hit));
+                        let spans = |ranges: &[Range<u64>]| -> Vec<Range<usize>> {
+                            let near = ranges
+                                .iter()
+                                .filter(|one| one.end > row.start && one.start < row.next);
+                            let spans = near.map(|one| row.span(one));
+                            spans.filter(|span| !span.is_empty()).collect()
+                        };
+                        let colors = frame.colors.iter();
+                        let colors =
+                            colors.filter(|(one, _)| one.end > row.start && one.start < row.next);
+                        let colors = colors.map(|(one, kind)| (row.span(one), *kind));
+                        let wrong = row.text.chars().zip(0..).filter(|(c, _)| *c == '\u{FFFD}');
                         strip.parts.push(Part {
+                            colors: colors.collect(),
+                            edited: spans(&frame.edited),
+                            invalid: wrong.map(|(_, cell)| cell..cell + 1).collect(),
                             marked: Mark::arrange(selected, found.collect()),
                             text,
                             left: frame.left,
@@ -1237,7 +1269,9 @@ impl State {
         strip.under = Some((line.x(cell), line.x(end)));
         picture.caret = Some((line.x(cell + composed.1), picture.strips.len()));
         strip.parts[0].text = text;
-        strip.parts[0].marked = Vec::new();
+        let part = &mut strip.parts[0];
+        part.marked = Vec::new();
+        (part.colors, part.edited, part.invalid) = Default::default();
     }
 
     fn hex_strip(
@@ -1293,6 +1327,7 @@ impl State {
             text,
             dim,
             marked: Mark::arrange(marked, found),
+            ..Default::default()
         };
         let mut strip = Strip {
             offset: row.offset,
@@ -1304,6 +1339,14 @@ impl State {
             kept: frame.marks.iter().any(|at| (row.offset..end).contains(at)),
             ..Default::default()
         };
+        for range in &frame.edited {
+            let (from, to) = (byte(range.start), byte(range.end));
+            if from < to {
+                let digits = format.column(from)..format.column(to - 1) + 2;
+                strip.parts[1].edited.push(digits);
+                strip.parts[2].edited.push(from..to);
+            }
+        }
         // At the very end the caret stands after the last byte.
         let next = row.offset + format.row as u64;
         let at_end = last && frame.caret == frame.len && frame.caret == next;
@@ -1534,7 +1577,31 @@ impl State {
                     &brushes.text
                 };
                 let at = (MARGIN + part.x, y);
-                line.draw(target, &self.fonts, brushes, ink, at, &part.marked);
+                let (fonts, marks) = (&self.fonts, &part.marked);
+                line.draw(target, fonts, brushes, ink, at, marks, &part.colors);
+                let place = |cells: &Range<usize>| D2D_RECT_F {
+                    left: at.0 + line.x(cells.start).max(0.0),
+                    top: y + height - 2.0,
+                    right: at.0 + line.x(cells.end).max(0.0),
+                    bottom: y + height - 1.0,
+                };
+                for cells in &part.edited {
+                    // SAFETY: as above.
+                    unsafe { target.FillRectangle(&place(cells), &brushes.edited) };
+                }
+                for cells in &part.invalid {
+                    let area = place(cells);
+                    let frame = D2D_RECT_F {
+                        left: area.left + 0.5,
+                        top: y + 1.5,
+                        right: area.right - 0.5,
+                        bottom: y + height - 0.5,
+                    };
+                    if frame.left < frame.right {
+                        // SAFETY: as above.
+                        unsafe { target.DrawRectangle(&frame, &brushes.invalid, 1.0, None) };
+                    }
+                }
             }
             if let Some((from, to)) = strip.under {
                 let line = D2D_RECT_F {

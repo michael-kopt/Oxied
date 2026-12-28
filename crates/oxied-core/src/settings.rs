@@ -8,6 +8,14 @@ use std::time::Duration;
 
 pub const FILE_NAME: &str = "ox.ini";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Theme {
+    /// As Windows is set.
+    System,
+    Light,
+    Dark,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     /// Tabs and changes are there again after the next start.
@@ -27,6 +35,7 @@ pub struct Settings {
     pub tab_spaces: bool,
     /// What is copied is remembered until the program ends.
     pub history: bool,
+    pub theme: Theme,
     text: String,
 }
 
@@ -48,6 +57,8 @@ tab=4
 tab_spaces=0
 # Remember what was copied until Oxied ends
 clipboard_history=1
+# The theme: 0 as Windows is set, 1 light, 2 dark
+theme=0
 ";
 
 impl Default for Settings {
@@ -77,6 +88,11 @@ impl Settings {
                 .unwrap_or(crate::rows::TAB),
             tab_spaces: find("tab_spaces") == Some(1),
             history: find("clipboard_history") != Some(0),
+            theme: match find("theme") {
+                Some(1) => Theme::Light,
+                Some(2) => Theme::Dark,
+                _ => Theme::System,
+            },
             text: text.to_owned(),
         }
     }
@@ -123,6 +139,7 @@ impl Settings {
         self.set("tab", self.tab as u64);
         self.set("tab_spaces", u64::from(self.tab_spaces));
         self.set("clipboard_history", u64::from(self.history));
+        self.set("theme", self.theme as u64);
         if let Some(page) = self.ansi {
             self.set("ansi", page.into());
         }
@@ -161,7 +178,7 @@ mod tests {
         assert_eq!(
             text,
             "# mine\nsession=0\ncopy_limit_mb=1\nfuture=x\nauto_reload=1\nfinal_newline=0\n\
-             tab=4\ntab_spaces=0\nclipboard_history=1\n"
+             tab=4\ntab_spaces=0\nclipboard_history=1\ntheme=0\n"
         );
         assert!(Settings::load(&path).auto_reload);
         settings.append_once("#key.", "#key.a=b\nkey.c = d, e\n");

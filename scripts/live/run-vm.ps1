@@ -1,7 +1,7 @@
 # Runs the live suites in the virtual machine, not on this PC, and shows what failed.
 #   pwsh -File scripts\live\run-vm.ps1 [-Exe <path>] [-Names open,jump]
 # Besides the suites there are unit (the unit tests), clean (the packed ZIP) and
-# measure, measure-save, measure-views and measure-against, which compares with the
+# measure, measure-save, measure-views, measure-load and measure-against, which compares with the
 # older program -Against. Nothing opens a window on this PC: the
 # machine is started without one if it is off. The test account has to sign in by
 # itself. What is
@@ -44,6 +44,8 @@ Add-Type 'using System.Runtime.InteropServices;public static class A{[DllImport(
 [void][A]::SetThreadExecutionState([uint32]2147483651)   # the screen stays on while this runs
 Expand-Archive "`$there\scripts-$id.zip" `$there -Force
 foreach(`$n in '$($Names -join "','")'){
+  # One that is left from before would take the files of the next start.
+  Get-Process 'ox-*' -ErrorAction Ignore | Stop-Process -Force
   `$sw=[Diagnostics.Stopwatch]::StartNew()
   `$q=Start-Process '$pwsh' "-STA -NoProfile -ExecutionPolicy Bypass -File `$(if(Test-Path `$there\scripts\verify-`$n.ps1){"`$there\scripts\verify-`$n.ps1"}else{"`$there\scripts\`$n.ps1"}) -Exe `$there\ox-$id.exe -Root `$there\work" -PassThru -NoNewWindow -RedirectStandardOutput "`$out\`$n.log" -RedirectStandardError "`$out\`$n.err"
   `$null=`$q.Handle; `$over=-not `$q.WaitForExit(240000); if(`$over){ `$q.Kill(`$true); Get-Process "ox-$id" -ErrorAction Ignore | Stop-Process -Force }

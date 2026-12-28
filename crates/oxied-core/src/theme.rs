@@ -1,6 +1,8 @@
 //! The colors of the two themes, as `0xRRGGBB`. The values are those of
 //! Ferrum Navigator; section M7 of the plan says what each is for.
 
+use crate::syntax::Kind;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Colors {
     /// Ground of the editor.
@@ -18,6 +20,10 @@ pub struct Colors {
     pub selected: u32,
     /// The ground of a match, with text as on the accent.
     pub found: u32,
+    /// The line below bytes that are not saved.
+    pub edited: u32,
+    /// The box around bytes that are no text.
+    pub invalid: u32,
 }
 
 pub const LIGHT: Colors = Colors {
@@ -30,6 +36,8 @@ pub const LIGHT: Colors = Colors {
     accent: 0x00AAAA,
     selected: 0x000000,
     found: 0xEDD400,
+    edited: 0xC24E00,
+    invalid: 0xB80000,
 };
 
 pub const DARK: Colors = Colors {
@@ -42,6 +50,8 @@ pub const DARK: Colors = Colors {
     accent: 0x008383,
     selected: 0x000000,
     found: 0xEDD400,
+    edited: 0xFFA640,
+    invalid: 0xFF7070,
 };
 
 /// The colors of languages, on the ground of the editor. The values are those
@@ -87,6 +97,22 @@ pub const DARK_SYNTAX: Syntax = Syntax {
     heading: 0x79C0FF,
     error: 0xF85149,
 };
+
+impl Syntax {
+    pub fn of(&self, kind: Kind) -> u32 {
+        match kind {
+            Kind::Comment => self.comment,
+            Kind::Keyword => self.keyword,
+            Kind::String => self.string,
+            Kind::Constant => self.constant,
+            Kind::Entity => self.entity,
+            Kind::Tag => self.tag,
+            Kind::Variable => self.variable,
+            Kind::Heading => self.heading,
+            Kind::Error => self.error,
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

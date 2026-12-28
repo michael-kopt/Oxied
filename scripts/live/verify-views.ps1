@@ -17,7 +17,7 @@ function First($view) { ((ViewText $view) -split "`n")[0].Trim() }
 try {
     Launch $text
     Check 'text opens in the text view' ((WaitOpened 'lines.txt') -and [W]::IsWindowVisible($textView) -and -not [W]::IsWindowVisible($hexView)) "title='$(Title)'"
-    Check 'at its first line' ((Line) -eq 'line 1' -and (WaitFor { (Status)[2] -eq 'Line 1, offset 0 (0x0)' })) "line='$(Line)' status='$((Status) -join '|')'"
+    Check 'at its first line' ((Line) -eq 'line 1' -and (WaitFor { (Status)[2] -eq 'Line 1, column 1, offset 0 (0x0)' })) "line='$(Line)' status='$((Status) -join '|')'"
     1..3 | ForEach-Object { Chord @() 0x28 }
     Check 'Down moves by lines' (WaitFor { (Line) -eq 'line 4' }) "'$(Line)'"
     Chord @() 0x23
@@ -35,7 +35,7 @@ try {
 
     Mouse $textView 200 200 -120
     Check 'the wheel scrolls three lines' (WaitFor { (First $textView) -eq 'line 4' }) "'$(First $textView)'"
-    Check 'but leaves the caret' ((Status)[2] -eq 'Line 1, offset 0 (0x0)') "status='$((Status) -join '|')'"
+    Check 'but leaves the caret' ((Status)[2] -eq 'Line 1, column 1, offset 0 (0x0)') "status='$((Status) -join '|')'"
     foreach ($turns in -1, -1, 3, -2, -5, 2, -9) { Mouse $textView 200 200 (120 * $turns) }
     $left = Leftovers 'views-text'; Check 'scrolled text looks as if painted anew' ($left -eq 0) "$left pixels"
     Chord 0x11 0x24; Mouse $textView 200 200 -120

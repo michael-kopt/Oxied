@@ -2,7 +2,7 @@ OXIED
 
 A text and hex editor for files of any size, for Windows 11 on x64
 processors. This is an early build: it shows files as text and hex, edits
-and saves them, and searches in text.
+and saves them, searches in them and compares them.
 
 
 VIEWS
@@ -19,6 +19,23 @@ Ctrl+G goes to an offset or a line at once, even in a file of terabytes:
 
 A line number needs the lines before it counted, about a gigabyte in a second.
 The status bar shows how far that is, and offsets work meanwhile.
+
+A click on the place, the encoding, INS or OVR, or the view in the status bar
+changes it.
+
+COLORS
+
+Files in these languages have colors: INI, EditorConfig, Git Ignore, JSON,
+Markdown, PowerShell, shell scripts, TOML, XML and YAML. The name of the file
+chooses the language, and the Language menu another one. In a large file the
+colors can come a moment after the text. Above 64 MB they are a guess from the
+lines near the ones you see, and lines of more than 32 KB have none.
+
+What is not saved yet has a line below it, bytes that are no characters have a
+box, and matches of a search have a frame.
+
+Settings > Theme chooses light or dark, or what Windows has. With a contrast
+theme all colors are those of Windows.
 
 EDITING
 
@@ -171,6 +188,19 @@ last second of typing can be missing.
 What does not come back is the undo history: after a start, Ctrl+Z begins
 anew. To give up all changes to a file, read it again with Ctrl+R.
 
+IF SOMETHING WENT WRONG
+
+- After a crash, start Oxied again. The tabs come back with their changes.
+- If it asks about a file that was written in place only in part, Yes finishes
+  that and No puts the old bytes back.
+- If a tab says that the file is not the one that was edited, the changes are
+  kept, but not put into the wrong file. File > Locate Original finds the
+  right one, File > Export Changes writes them to a text file.
+- If Oxied does not start any more, copy the folder
+  %LOCALAPPDATA%\Oxied\session before you try anything else. The changes are
+  in it. This is also where they are when ox.exe is on a USB drive: they stay
+  on the PC, and do not travel with the program.
+
 Closing a tab without saving discards its changes for good. Otherwise nothing
 is thrown away, also when the file was changed, replaced or deleted meanwhile.
 If the program needs the old file and cannot find it, the tab says so, and
@@ -207,10 +237,12 @@ for example D:\Tools\Oxied, and start ox.exe, or give it files to open:
     ox.exe notes.txt data.bin
 
 If the program is running already, they open in its window. You can also drop
-files on it, or choose ox.exe in Explorer under
-"Open with". Administrator rights are not needed. To remove the program,
-delete that folder, %APPDATA%\Oxied and %LOCALAPPDATA%\Oxied. The last one
-has the changes that you did not save.
+files on it. Settings > Show in "Open with" of Explorer adds Oxied to that
+menu for all files. It does not become the program that opens them by itself.
+
+Administrator rights are not needed. To remove the program, switch off "Open
+with" in the settings if you used it, and delete that folder, %APPDATA%\Oxied
+and %LOCALAPPDATA%\Oxied. The last one has the changes that you did not save.
 
 The program is not signed, so Windows does not know who made it. At the first
 start it may say "Windows protected your PC". Check the download first: in
@@ -226,6 +258,11 @@ was published, and "More info" and then "Run anyway" start it.
 Where Smart App Control is on (Windows Security > App & browser control),
 Windows can block programs without a signature and offers no "Run anyway".
 On a PC managed by a company its rules can do the same.
+
+Releases also have an attestation: a signed statement of where and from which
+source the ZIP file was built. GitHub's program gh checks it with
+
+    gh attestation verify ox-<version>-windows-x64.zip --repo <owner>/<name>
 
 SHA256SUMS.txt has the checksums of the single files.
 

@@ -7,6 +7,7 @@ use std::mem::ManuallyDrop;
 use std::ops::Range;
 
 use oxied_core::rows;
+use oxied_core::syntax::{Kind, Span};
 use windows::Win32::Foundation::{COLORREF, E_FAIL};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{
@@ -58,6 +59,9 @@ pub struct Brushes {
     pub selected: ID2D1SolidColorBrush,
     pub found: ID2D1SolidColorBrush,
     pub found_text: ID2D1SolidColorBrush,
+    pub edited: ID2D1SolidColorBrush,
+    pub invalid: ID2D1SolidColorBrush,
+    parts: Vec<ID2D1SolidColorBrush>,
 }
 
 pub fn color(value: COLORREF) -> D2D1_COLOR_F {
@@ -126,6 +130,12 @@ impl Brushes {
             selected: brush(palette.selected)?,
             found: brush(palette.found)?,
             found_text: brush(palette.found_text)?,
+            edited: brush(palette.edited)?,
+            invalid: brush(palette.invalid)?,
+            parts: Kind::ALL
+                .into_iter()
+                .map(|kind| brush(palette.part(kind)))
+                .collect::<Result<_>>()?,
         })
     }
 }
@@ -274,7 +284,8 @@ impl Line {
     }
 
     /// Draws it at `(x, y)`, with the grounds of the marks, which are in order
-    /// and do not overlap.
+    /// and do not overlap. So are the colors, which show where no mark is.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &self,
         target: &ID2D1RenderTarget,
@@ -283,6 +294,7 @@ impl Line {
         ink: &ID2D1SolidColorBrush,
         (x, y): (f32, f32),
         marks: &[Mark],
+        colors: &[Span],
     ) {
         let count = self.text.chars().count();
         let inside = |cell: usize| cell.saturating_sub(self.first).min(count);
@@ -305,20 +317,57 @@ impl Line {
             };
             // SAFETY: between BeginDraw and EndDraw; the area outlives it.
             unsafe { target.FillRectangle(&area, ground) };
+            if std::ptr::eq(ground, &brushes.found) {
+                // A match has a frame, too, not only a color.
+                let frame = D2D_RECT_F {
+                    left: area.left + 0.5,
+                    top: area.top + 0.5,
+                    right: area.right - 0.5,
+                    bottom: area.bottom - 0.5,
+                };
+                // SAFETY: as above.
+                unsafe { target.DrawRectangle(&frame, &brushes.dim, 1.0, None) };
+            }
         }
+        let colors = colors.iter().filter_map(|(cells, kind)| {
+            let (from, to) = (inside(cells.start), inside(cells.end));
+            (from < to).then(|| (from, to, &brushes.parts[*kind as usize]))
+        });
+        let colors: Vec<_> = colors.collect();
         let Some(layout) = &self.layout else {
             let bytes = self.text.as_bytes();
             let draw = |start: usize, end: usize, ink: &ID2D1SolidColorBrush| {
                 let at = x + self.x + start as f32 * self.width;
                 self.glyphs(target, fonts, &bytes[start..end], (at, y), ink);
             };
+            let mut next = 0;
+            let mut colored = |mut done: usize, end: usize| {
+                while let Some(&(from, to, brush)) = colors.get(next) {
+                    if from >= end {
+                        break;
+                    }
+                    if from > done {
+                        draw(done, from, ink);
+                    }
+                    let (from, stop) = (from.max(done), to.min(end));
+                    if from < stop {
+                        draw(from, stop, brush);
+                    }
+                    done = done.max(stop);
+                    if to > end {
+                        break;
+                    }
+                    next += 1;
+                }
+                draw(done, end.max(done), ink);
+            };
             let mut done = 0;
             for &(from, to, (_, text)) in &marks {
-                draw(done, from, ink);
+                colored(done, from);
                 draw(from, to, text);
                 done = to;
             }
-            draw(done, count, ink);
+            colored(done, count);
             return;
         };
         let units = |cells: usize| -> u32 {
@@ -327,6 +376,13 @@ impl Line {
         };
         // SAFETY: as above; the layout keeps the brushes alive.
         unsafe {
+            for &(from, to, brush) in &colors {
+                let range = DWRITE_TEXT_RANGE {
+                    startPosition: units(from),
+                    length: units(to) - units(from),
+                };
+                let _ = layout.SetDrawingEffect(brush, range);
+            }
             for &(from, to, (_, text)) in &marks {
                 let range = DWRITE_TEXT_RANGE {
                     startPosition: units(from),

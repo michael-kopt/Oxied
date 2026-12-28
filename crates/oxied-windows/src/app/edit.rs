@@ -7,6 +7,7 @@ use oxied_core::find::Finder;
 use oxied_core::languages::LANGUAGES;
 use oxied_core::ops::{Case, Comment, Fill, Op, Sort, Trim};
 use oxied_core::rows::TABS as STOPS;
+use oxied_core::settings::Theme;
 use windows::Win32::Foundation::{POINT, SYSTEMTIME};
 use windows::Win32::Globalization::{
     DATE_LONGDATE, DATE_SHORTDATE, ENUM_DATE_FORMATS_FLAGS, GetDateFormatEx, GetTimeFormatEx,
@@ -315,6 +316,7 @@ impl App {
             _ if (LANGUAGE..LANGUAGE + LANGUAGES.len() as u16).contains(&id) => {
                 editor.borrow_mut().set_language(usize::from(id - LANGUAGE));
                 self.refresh_menu();
+                self.on_changed();
             }
             _ if self.on_tools(id, &editor) => {}
             _ => return self.on_settings(id),
@@ -337,6 +339,24 @@ impl App {
                 if !on {
                     self.clear_history();
                 }
+            }
+            _ if (THEME..THEME + 3).contains(&id) => {
+                let all = [Theme::System, Theme::Light, Theme::Dark];
+                self.settings.borrow_mut().theme = all[usize::from(id - THEME)];
+                self.refresh_theme();
+            }
+            OPEN_WITH => {
+                let done = std::env::current_exe()
+                    .map_err(|error| error.to_string())
+                    .and_then(|exe| {
+                        let on = !explorer::listed(&exe);
+                        explorer::list(&exe, on).map_err(|error| error.message())
+                    });
+                if let Err(why) = done {
+                    self.say(&format!("Explorer was not changed: {why}"));
+                }
+                self.refresh_menu();
+                return true;
             }
             EDIT_SETTINGS => {
                 self.edit_settings();
