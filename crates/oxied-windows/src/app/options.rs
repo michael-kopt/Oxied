@@ -2,13 +2,14 @@
 //! is only in `ox.ini`.
 
 use oxied_core::encoding::Encoding;
-use oxied_core::settings::{TABS as STOPS, Theme};
+use oxied_core::settings::{Icons, TABS as STOPS, Theme};
 use windows::Win32::UI::WindowsAndMessaging::{IDCANCEL, IDOK};
 
 use super::*;
 use crate::dialog::{Kind, MESSAGE, Value, control};
 
 const THEMES: u16 = 100;
+const ICONS: u16 = 105;
 const TAB: u16 = 110;
 const SPACES: u16 = 111;
 const FINAL: u16 = 112;
@@ -52,9 +53,6 @@ fn test(values: &[(u16, Value)]) -> std::result::Result<(), String> {
     number(text(TAB), STOPS, "The tab width")?;
     number(text(SIZE), 5..=72, "The size of the font")?;
     page(text(ANSI))?;
-    if text(FONT).is_empty() {
-        return Err("The font needs a name".into());
-    }
     Ok(())
 }
 
@@ -65,10 +63,21 @@ impl App {
         let portable = files::portable();
         let old = self.settings.borrow().clone();
         let on = Value::On;
+        let mut fonts = draw::fixed_fonts();
+        let same = fonts
+            .iter()
+            .find(|name| name.eq_ignore_ascii_case(&old.font));
+        let font = same.unwrap_or(&old.font).clone();
+        if !fonts.contains(&font) {
+            fonts.insert(0, font.clone());
+        }
         let mut values = vec![
             (THEMES, on(old.theme == Theme::System)),
             (THEMES + 1, on(old.theme == Theme::Light)),
             (THEMES + 2, on(old.theme == Theme::Dark)),
+            (ICONS, on(old.icons == Icons::None)),
+            (ICONS + 1, on(old.icons == Icons::Generic)),
+            (ICONS + 2, on(old.icons == Icons::System)),
             (TAB, Value::Text(old.tab.to_string())),
             (SPACES, on(old.tab_spaces)),
             (FINAL, on(old.final_newline)),
@@ -76,7 +85,7 @@ impl App {
                 ANSI,
                 Value::Text(old.ansi.map(|page| page.to_string()).unwrap_or_default()),
             ),
-            (FONT, Value::Text(old.font.clone())),
+            (FONT, Value::Choice(fonts, font)),
             (SIZE, Value::Text(old.font_size.to_string())),
             (RELOADS, on(old.auto_reload)),
             (KEEPS, on(old.session)),
@@ -92,44 +101,57 @@ impl App {
             control(Kind::Radio, THEMES + 1, [138, 8, 44, 11], "&Light"),
             control(Kind::Radio, THEMES + 2, [186, 8, 44, 11], "&Dark"),
             label([8, 28, 60, 10], "&Font:"),
-            control(Kind::Edit, FONT, [70, 26, 112, 13], ""),
-            label([190, 28, 24, 10], "Si&ze:"),
-            control(Kind::Edit, SIZE, [216, 26, 26, 13], ""),
-            label([248, 28, 68, 10], "(next start)"),
-            label([8, 46, 60, 10], "&Tab width:"),
-            control(Kind::Edit, TAB, [70, 44, 26, 13], ""),
-            label([8, 64, 60, 10], "&ANSI code page:"),
-            control(Kind::Edit, ANSI, [70, 62, 40, 13], ""),
-            label([116, 64, 196, 10], "Empty for that of Windows"),
-            check(SPACES, 82, "Indent with &spaces"),
-            check(FINAL, 96, "&End with a line break when saving"),
-            check(RELOADS, 110, "&Reload files that other programs changed"),
+            control(Kind::List, FONT, [70, 26, 160, 160], ""),
+            label([240, 28, 24, 10], "Si&ze:"),
+            control(Kind::Edit, SIZE, [266, 26, 26, 13], ""),
+            label([8, 46, 60, 10], "Icons on tabs:"),
+            control(Kind::FirstRadio, ICONS, [70, 45, 44, 11], "&No icon"),
+            control(
+                Kind::Radio,
+                ICONS + 1,
+                [118, 45, 86, 11],
+                "&Generic, by file type",
+            ),
+            control(
+                Kind::Radio,
+                ICONS + 2,
+                [210, 45, 90, 11],
+                "S&ystem, of Windows",
+            ),
+            label([8, 64, 60, 10], "&Tab width:"),
+            control(Kind::FirstEdit, TAB, [70, 62, 26, 13], ""),
+            label([8, 82, 60, 10], "&ANSI code page:"),
+            control(Kind::Edit, ANSI, [70, 80, 40, 13], ""),
+            label([116, 82, 196, 10], "Empty for that of Windows"),
+            check(SPACES, 100, "Indent with &spaces"),
+            check(FINAL, 114, "&End with a line break when saving"),
+            check(RELOADS, 128, "&Reload files that other programs changed"),
             check(
                 KEEPS,
-                124,
+                142,
                 "&Keep tabs and unsaved changes for the next start",
             ),
             check(
                 CLIPS,
-                138,
+                156,
                 "Keep clipboard &history (see Edit > Clipboard History)",
             ),
-            check(LISTED, 152, "Show Oxied in \"&Open with\" of Explorer"),
+            check(LISTED, 170, "Show Oxied in \"&Open with\" of Explorer"),
             check(
                 PORTABLE,
-                166,
+                184,
                 "&Portable: keep settings and unsaved changes beside ox.exe",
             ),
-            control(Kind::Label, MESSAGE, [8, 184, 304, 10], ""),
-            control(Kind::Default, IDOK.0 as u16, [206, 198, 50, 14], "OK"),
+            control(Kind::Label, MESSAGE, [8, 202, 304, 10], ""),
+            control(Kind::Default, IDOK.0 as u16, [206, 216, 50, 14], "OK"),
             control(
                 Kind::Button,
                 IDCANCEL.0 as u16,
-                [262, 198, 50, 14],
+                [262, 216, 50, 14],
                 "Cancel",
             ),
         ];
-        let size = [320, 218];
+        let size = [320, 236];
         if !dialog::ask(self.hwnd, "Settings", size, &controls, &mut values, &test) {
             return;
         }
@@ -145,6 +167,11 @@ impl App {
                 (true, _) => Theme::Light,
                 (_, true) => Theme::Dark,
                 _ => Theme::System,
+            };
+            settings.icons = match (on(ICONS), on(ICONS + 2)) {
+                (true, _) => Icons::None,
+                (_, true) => Icons::System,
+                _ => Icons::Generic,
             };
             settings.tab = text(TAB).parse().unwrap_or(old.tab);
             settings.tab_spaces = on(SPACES);
@@ -203,6 +230,16 @@ impl App {
             self.clear_history();
         }
         self.refresh_theme();
+        if new.icons != old.icons {
+            self.renew_icons();
+        }
+        if (&new.font, new.font_size) != (&old.font, old.font_size) {
+            draw::set_font(&new.font, new.font_size);
+            for view in self.views() {
+                view.renew_font();
+            }
+            self.layout();
+        }
         for editor in self.editors.borrow().values() {
             editor.borrow_mut().set_tab(new.tab, new.tab_spaces);
         }

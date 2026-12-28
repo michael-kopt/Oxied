@@ -8,12 +8,13 @@ use windows::Win32::System::SystemServices::{SS_EDITCONTROL, SS_NOPREFIX};
 use windows::Win32::UI::Controls::{BST_CHECKED, CheckDlgButton, EM_SETSEL, IsDlgButtonChecked};
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
-    BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON, BS_DEFPUSHBUTTON, CreateDialogIndirectParamW, DLGTEMPLATE,
-    DS_CENTER, DS_FIXEDSYS, DS_MODALFRAME, DS_SETFONT, DialogBoxIndirectParamW, ES_AUTOHSCROLL,
-    EndDialog, GetDlgItem, GetDlgItemTextW, GetParent, GetWindowLongPtrW, GetWindowTextLengthW,
-    IDCANCEL, IDOK, SendMessageW, SetDlgItemTextW, SetWindowLongPtrW, WINDOW_LONG_PTR_INDEX,
-    WM_APP, WM_COMMAND, WM_INITDIALOG, WS_BORDER, WS_CAPTION, WS_CHILD, WS_GROUP, WS_POPUP,
-    WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON, BS_DEFPUSHBUTTON, CB_ADDSTRING, CB_SETCURSEL,
+    CBS_DROPDOWNLIST, CreateDialogIndirectParamW, DLGTEMPLATE, DS_CENTER, DS_FIXEDSYS,
+    DS_MODALFRAME, DS_SETFONT, DialogBoxIndirectParamW, ES_AUTOHSCROLL, EndDialog, GetDlgItem,
+    GetDlgItemTextW, GetParent, GetWindowLongPtrW, GetWindowTextLengthW, IDCANCEL, IDOK,
+    SendMessageW, SetDlgItemTextW, SetWindowLongPtrW, WINDOW_LONG_PTR_INDEX, WM_APP, WM_COMMAND,
+    WM_INITDIALOG, WS_BORDER, WS_CAPTION, WS_CHILD, WS_GROUP, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
+    WS_VISIBLE, WS_VSCROLL,
 };
 use windows::core::{HSTRING, Result};
 
@@ -32,7 +33,12 @@ pub enum Kind {
     Label,
     /// A text of several lines, in which & is only that.
     Text,
+    /// Belongs to the radio buttons around it, if there are any.
     Edit,
+    /// Ends the group of radio buttons before it.
+    FirstEdit,
+    /// Offers texts to choose from.
+    List,
     Check,
     /// The first of a group is another kind.
     FirstRadio,
@@ -74,6 +80,7 @@ impl Template {
         const BUTTON: u16 = 0x80;
         const EDIT: u16 = 0x81;
         const STATIC: u16 = 0x82;
+        const COMBO: u16 = 0x85;
         // Every control starts at a multiple of 32 bits.
         if !self.0.len().is_multiple_of(2) {
             self.0.push(0);
@@ -83,6 +90,11 @@ impl Template {
             Kind::Label => (STATIC, 0),
             Kind::Text => (STATIC, SS_NOPREFIX.0 | SS_EDITCONTROL.0),
             Kind::Edit => (EDIT, tab | WS_BORDER.0 | ES_AUTOHSCROLL as u32),
+            Kind::FirstEdit => (EDIT, tab | WS_GROUP.0 | WS_BORDER.0 | ES_AUTOHSCROLL as u32),
+            Kind::List => (
+                COMBO,
+                tab | WS_GROUP.0 | WS_VSCROLL.0 | CBS_DROPDOWNLIST as u32,
+            ),
             Kind::Check => (BUTTON, tab | WS_GROUP.0 | BS_AUTOCHECKBOX as u32),
             Kind::FirstRadio => (BUTTON, tab | WS_GROUP.0 | BS_AUTORADIOBUTTON as u32),
             Kind::Radio => (BUTTON, BS_AUTORADIOBUTTON as u32),
@@ -141,6 +153,27 @@ pub fn set_text(dialog: HWND, id: u16, text: &str) {
     let _ = unsafe { SetDlgItemTextW(dialog, i32::from(id), &HSTRING::from(text)) };
 }
 
+/// Fills a list to choose from.
+fn offer(dialog: HWND, id: u16, all: &[String], chosen: &str) {
+    // SAFETY: a control of a live dialog copies each text.
+    unsafe {
+        let Ok(list) = GetDlgItem(Some(dialog), i32::from(id)) else {
+            return;
+        };
+        for text in all {
+            let text = HSTRING::from(text);
+            SendMessageW(
+                list,
+                CB_ADDSTRING,
+                None,
+                Some(LPARAM(text.as_ptr() as isize)),
+            );
+        }
+        let place = all.iter().position(|text| text == chosen).unwrap_or(0);
+        SendMessageW(list, CB_SETCURSEL, Some(WPARAM(place)), None);
+    }
+}
+
 pub fn checked(dialog: HWND, id: u16) -> bool {
     // SAFETY: asks a control of a live dialog.
     unsafe { IsDlgButtonChecked(dialog, i32::from(id)) == BST_CHECKED.0 }
@@ -156,13 +189,15 @@ pub fn check(dialog: HWND, id: u16, on: bool) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
     Text(String),
+    /// All that can be chosen, and what is.
+    Choice(Vec<String>, String),
     On(bool),
 }
 
 impl Value {
     pub fn text(&self) -> &str {
         match self {
-            Value::Text(text) => text.trim(),
+            Value::Text(text) | Value::Choice(_, text) => text.trim(),
             Value::On(_) => "",
         }
     }
@@ -224,6 +259,7 @@ unsafe extern "system" fn form_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             for (id, value) in form.values.borrow().iter() {
                 match value {
                     Value::Text(text) => set_text(hwnd, *id, text),
+                    Value::Choice(all, chosen) => offer(hwnd, *id, all, chosen),
                     Value::On(on) => check(hwnd, *id, *on),
                 }
             }
@@ -237,6 +273,7 @@ unsafe extern "system" fn form_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             for (id, value) in &mut values {
                 *value = match value {
                     Value::Text(_) => Value::Text(text(hwnd, *id)),
+                    Value::Choice(all, _) => Value::Choice(all.clone(), text(hwnd, *id)),
                     Value::On(_) => Value::On(checked(hwnd, *id)),
                 };
             }

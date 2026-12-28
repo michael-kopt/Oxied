@@ -2,10 +2,9 @@
 //! ASCII goes to the font directly, which is several times as fast as laying
 //! it out; everything else is laid out by DirectWrite.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::mem::ManuallyDrop;
 use std::ops::Range;
-use std::sync::OnceLock;
 
 use oxied_core::rows;
 use oxied_core::syntax::{Kind, Span};
@@ -19,23 +18,68 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_GLYPH_METRICS, DWRITE_GLYPH_RUN,
     DWRITE_HIT_TEST_METRICS, DWRITE_LINE_SPACING_METHOD_UNIFORM, DWRITE_MEASURING_MODE_NATURAL,
     DWRITE_TEXT_RANGE, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory,
-    IDWriteFontFace, IDWriteTextFormat, IDWriteTextLayout,
+    IDWriteFont1, IDWriteFontFace, IDWriteTextFormat, IDWriteTextLayout,
 };
-use windows::core::{BOOL, HSTRING, Result, w};
+use windows::core::{BOOL, HSTRING, Interface, Result, w};
 use windows_numerics::Vector2;
 
 use crate::palette::Palette;
 
-/// Its name, and its size in units of 1/96 inch.
-static FONT: OnceLock<(HSTRING, f32)> = OnceLock::new();
-
-/// Before the first view, once. The size is in points.
-pub fn set_font(name: &str, size: u32) {
-    let _ = FONT.set((HSTRING::from(name), size as f32 * 96.0 / 72.0));
+thread_local! {
+    /// The name of the font, and its size in units of 1/96 inch.
+    static FONT: RefCell<(HSTRING, f32)> =
+        RefCell::new((HSTRING::from("Consolas"), 10.0 * 96.0 / 72.0));
 }
 
-fn font() -> &'static (HSTRING, f32) {
-    FONT.get_or_init(|| (HSTRING::from("Consolas"), 10.0 * 96.0 / 72.0))
+/// The font for all [`Fonts`] that are made from now on, with its size in
+/// points.
+pub fn set_font(name: &str, size: u32) {
+    FONT.set((HSTRING::from(name), size as f32 * 96.0 / 72.0));
+}
+
+/// The installed fonts whose characters are all equally wide, by name.
+pub fn fixed_fonts() -> Vec<String> {
+    let mut names = installed().unwrap_or_default();
+    names.sort_by_key(|name| name.to_lowercase());
+    names.dedup();
+    names
+}
+
+fn installed() -> Result<Vec<String>> {
+    let mut names = Vec::new();
+    // SAFETY: asks DirectWrite about its fonts; every name is read into a
+    // buffer with room for its closing zero.
+    unsafe {
+        let write: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+        let mut found = None;
+        write.GetSystemFontCollection(&mut found, false)?;
+        let fonts = found.ok_or(E_FAIL)?;
+        for index in 0..fonts.GetFontFamilyCount() {
+            let name = || -> Result<Option<String>> {
+                let family = fonts.GetFontFamily(index)?;
+                let font = family.GetFirstMatchingFont(
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    DWRITE_FONT_STYLE_NORMAL,
+                )?;
+                let fixed = font.cast::<IDWriteFont1>()?.IsMonospacedFont().as_bool();
+                if !fixed || font.IsSymbolFont().as_bool() {
+                    return Ok(None);
+                }
+                let all = family.GetFamilyNames()?;
+                let (mut place, mut exists) = (0, BOOL(0));
+                all.FindLocaleName(w!("en-us"), &mut place, &mut exists)?;
+                let place = if exists.as_bool() { place } else { 0 };
+                let mut name = vec![0; all.GetStringLength(place)? as usize + 1];
+                all.GetString(place, &mut name)?;
+                name.pop();
+                Ok(Some(String::from_utf16_lossy(&name)))
+            };
+            // One that is broken is left out.
+            names.extend(name().ok().flatten());
+        }
+    }
+    Ok(names)
 }
 
 pub struct Fonts {
@@ -50,6 +94,7 @@ pub struct Fonts {
     pub height: Cell<f32>,
     natural: f32,
     baseline: f32,
+    size: f32,
 }
 
 /// The visible part of a row of text.
@@ -159,8 +204,7 @@ impl Fonts {
             write.GetSystemFontCollection(&mut found, false)?;
             let fonts = found.ok_or(E_FAIL)?;
             let (mut index, mut exists) = (0, BOOL(0));
-            let (name, size) = font();
-            let mut name = name.clone();
+            let (mut name, size) = FONT.with_borrow(Clone::clone);
             fonts.FindFamilyName(&name, &mut index, &mut exists)?;
             if !exists.as_bool() {
                 name = HSTRING::from("Consolas");
@@ -190,7 +234,7 @@ impl Fonts {
                 DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
-                *size,
+                size,
                 w!("en-us"),
             )?;
             format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
@@ -205,6 +249,7 @@ impl Fonts {
                 height: Cell::new(height),
                 natural: height,
                 baseline,
+                size,
             })
         }
     }
@@ -430,7 +475,7 @@ impl Line {
         let advances = vec![fonts.width; bytes.len()];
         let mut run = DWRITE_GLYPH_RUN {
             fontFace: ManuallyDrop::new(Some(fonts.face.clone())),
-            fontEmSize: font().1,
+            fontEmSize: fonts.size,
             glyphCount: indices.len() as u32,
             glyphIndices: indices.as_ptr(),
             glyphAdvances: advances.as_ptr(),
@@ -461,5 +506,21 @@ mod tests {
             marks,
             [(1..2, true), (2..4, false), (4..6, true), (8..9, false)]
         );
+    }
+
+    #[test]
+    fn only_fonts_of_one_width_are_offered() {
+        let fonts = fixed_fonts();
+        for (name, there) in [
+            ("Consolas", true),
+            ("Courier New", true),
+            ("Segoe UI", false),
+        ] {
+            assert_eq!(
+                fonts.iter().any(|font| font == name),
+                there,
+                "{name}: {fonts:?}"
+            );
+        }
     }
 }

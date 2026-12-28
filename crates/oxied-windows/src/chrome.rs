@@ -7,16 +7,17 @@ use std::cell::Cell;
 use oxied_core::tuning;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateSolidBrush, DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
-    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FillRect, HDC,
-    HFONT, HGDIOBJ, InvalidateRect, PAINTSTRUCT, ScreenToClient, SelectObject, SetBkMode,
+    BeginPaint, CreateSolidBrush, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS,
+    DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FillRect,
+    HDC, HFONT, HGDIOBJ, InvalidateRect, PAINTSTRUCT, ScreenToClient, SelectObject, SetBkMode,
     SetTextColor, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{
-    SetWindowTheme, TCHITTESTINFO, TCIF_TEXT, TCITEMW, TCM_DELETEALLITEMS, TCM_GETCURSEL,
-    TCM_GETITEMCOUNT, TCM_GETITEMRECT, TCM_GETITEMW, TCM_GETTOOLTIPS, TCM_HITTEST, TCM_INSERTITEMW,
-    TCM_SETCURSEL, TCM_SETITEMW, TCS_FOCUSNEVER, TCS_TOOLTIPS, TTDT_AUTOPOP, TTM_SETDELAYTIME,
-    TTM_SETMAXTIPWIDTH, TTS_NOPREFIX, WC_TABCONTROLW,
+    HIMAGELIST, ILD_TRANSPARENT, ImageList_Draw, ImageList_GetIconSize, SetWindowTheme,
+    TCHITTESTINFO, TCIF_IMAGE, TCIF_TEXT, TCITEMW, TCM_DELETEALLITEMS, TCM_GETCURSEL,
+    TCM_GETIMAGELIST, TCM_GETITEMCOUNT, TCM_GETITEMRECT, TCM_GETITEMW, TCM_GETTOOLTIPS,
+    TCM_HITTEST, TCM_INSERTITEMW, TCM_SETCURSEL, TCM_SETIMAGELIST, TCM_SETITEMW, TCS_FOCUSNEVER,
+    TCS_TOOLTIPS, TTDT_AUTOPOP, TTM_SETDELAYTIME, TTM_SETMAXTIPWIDTH, TTS_NOPREFIX, WC_TABCONTROLW,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
@@ -100,20 +101,21 @@ impl TabStrip {
         .map(Self)
     }
 
-    /// Shows these names. Tells the parent nothing.
-    pub fn show(&self, names: &[String], active: Option<usize>) {
+    /// Shows these names, each with the place of its icon. Tells the parent nothing.
+    pub fn show(&self, tabs: &[(String, i32)], active: Option<usize>) {
         // Where the strip is scrolled to stays as long as the tabs do.
-        let same = send(self.0, TCM_GETITEMCOUNT, 0, 0) == names.len() as isize;
+        let same = send(self.0, TCM_GETITEMCOUNT, 0, 0) == tabs.len() as isize;
         if !same {
             send(self.0, TCM_DELETEALLITEMS, 0, 0);
         }
-        for (index, name) in names.iter().enumerate() {
+        for (index, (name, icon)) in tabs.iter().enumerate() {
             // The control would underline what follows an ampersand.
             let mut text: Vec<u16> = name.replace('&', "&&").encode_utf16().collect();
             text.push(0);
             let item = TCITEMW {
-                mask: TCIF_TEXT,
+                mask: TCIF_TEXT | TCIF_IMAGE,
                 pszText: PWSTR(text.as_mut_ptr()),
+                iImage: *icon,
                 ..Default::default()
             };
             let message = if same { TCM_SETITEMW } else { TCM_INSERTITEMW };
@@ -123,6 +125,11 @@ impl TabStrip {
             send(self.0, TCM_SETCURSEL, active, 0);
         }
         self.repaint();
+    }
+
+    /// The images for the icons. The caller keeps them.
+    pub fn set_images(&self, list: Option<HIMAGELIST>) {
+        send(self.0, TCM_SETIMAGELIST, 0, list.map_or(0, |list| list.0));
     }
 
     /// The tab at a point of the screen.
@@ -368,6 +375,7 @@ fn draw_tabs(hwnd: HWND, hdc: HDC, area: RECT, palette: &Palette) {
     // SAFETY: reads the DPI of a live window.
     let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as i32;
     let selected = send(hwnd, TCM_GETCURSEL, 0, 0);
+    let images = HIMAGELIST(send(hwnd, TCM_GETIMAGELIST, 0, 0));
     for index in 0..send(hwnd, TCM_GETITEMCOUNT, 0, 0) {
         let mut place = RECT::default();
         send(
@@ -378,7 +386,7 @@ fn draw_tabs(hwnd: HWND, hdc: HDC, area: RECT, palette: &Palette) {
         );
         let mut buffer = [0u16; 260];
         let mut item = TCITEMW {
-            mask: TCIF_TEXT,
+            mask: TCIF_TEXT | TCIF_IMAGE,
             pszText: PWSTR(buffer.as_mut_ptr()),
             cchTextMax: buffer.len() as i32,
             ..Default::default()
@@ -407,7 +415,31 @@ fn draw_tabs(hwnd: HWND, hdc: HDC, area: RECT, palette: &Palette) {
             fill(hdc, &edge, palette.line);
             palette.bar_text
         };
-        write(hdc, &mut name, place, color, DT_CENTER);
+        if !images.is_invalid() && item.iImage >= 0 {
+            // The icon and the name are in the middle together.
+            let mut text = RECT::default();
+            let gap = 5 * dpi / 96;
+            let (mut wide, mut high) = (0, 0);
+            // SAFETY: measures with the font of the DC, and draws an image
+            // of a list that lives as long as the strip shows it.
+            unsafe {
+                DrawTextW(
+                    hdc,
+                    &mut name,
+                    &mut text,
+                    DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX,
+                );
+                let _ = ImageList_GetIconSize(images, Some(&mut wide), Some(&mut high));
+                let all = wide + gap + text.right;
+                let left = place.left + ((place.right - place.left - all) / 2).max(gap);
+                let top = (place.top + place.bottom - high + 1) / 2;
+                let _ = ImageList_Draw(images, item.iImage, hdc, left, top, ILD_TRANSPARENT);
+                place.left = left + wide + gap;
+            }
+            write(hdc, &mut name, place, color, DT_LEFT);
+        } else {
+            write(hdc, &mut name, place, color, DT_CENTER);
+        }
     }
 }
 

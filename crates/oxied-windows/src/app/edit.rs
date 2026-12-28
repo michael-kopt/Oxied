@@ -338,7 +338,6 @@ impl App {
         {
             let mut settings = self.settings.borrow_mut();
             settings.adopt(&path);
-            settings.append_once("#key.", &menu::key_lines());
             if let Err(error) = settings.write(&path) {
                 drop(settings);
                 return self.say(&format!("{} was not written: {error}", path.display()));

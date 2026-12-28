@@ -287,15 +287,10 @@ pub fn shortcuts(settings: &Settings) -> (Vec<ACCEL>, Vec<String>) {
     (table, wrong)
 }
 
-/// All commands with their keys, as lines for `ox.ini` that change nothing.
-pub fn key_lines() -> String {
-    let mut out = String::from(
-        "# Shortcuts. Remove the # before a line to change one; separate several with commas.\n",
-    );
-    for (_, name, keys) in KEYS {
-        out += &format!("#{PREFIX}{name}={keys}\n");
-    }
-    out
+/// All commands with their keys, for `ox.ini`.
+pub fn key_items() -> Vec<(String, String)> {
+    let item = |(_, name, keys): &(u16, &str, &str)| (format!("{PREFIX}{name}"), (*keys).into());
+    KEYS.iter().map(item).collect()
 }
 
 enum Entry {
@@ -752,7 +747,11 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:?}");
         assert!(table.len() > 50);
         // Every line for the settings is understood when the # is gone.
-        let text = key_lines().replace('#', "");
+        let all = key_items();
+        let text: String = all
+            .iter()
+            .map(|(key, keys)| format!("{key}={keys}\n"))
+            .collect();
         assert_eq!(shortcuts(&Settings::parse(&text)).1, wrong);
     }
 

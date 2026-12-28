@@ -21,8 +21,9 @@ The first release.
   files; characters can be typed into the hex view
 - Shows the bytes at the caret as numbers and characters in both byte orders
 - Compares two files or tabs, and computes checksums
-- A window for the settings; ox.ini has every other value, the colors, the
-  names of files for each language and the shortcuts
+- A window for the settings, with a list of the fonts of one width; ox.ini has
+  every other value in sections, with colors, names of files and shortcuts
+- Icons on tabs by the type of file, those of Windows, or none
 - Can be portable, with settings and changes beside ox.exe
 - A clipboard history that is never stored
 - Saves through a checked new file, or writes changed bytes in place

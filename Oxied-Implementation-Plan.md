@@ -436,7 +436,11 @@ All 22 suites pass in the virtual machine, 641 checks, with 177 unit tests and t
   *(Not in there, because a change would make files unreadable or break the program: the format of the journals and its checksums, the size of a page in the cache, the tables of the character sets, and the measures of dialogs.)*
 - [x] Portable use: `ox.ini` beside `ox.exe` takes the data along, into `data` beside it. A box in the settings switches it. Changes that are not saved move at the next start, before anything reads them; if that fails, the old folder is used and the user is told. Two programs with different folders do not take each other's files.
 
-All 23 suites pass in the virtual machine with 1.0.0, 669 checks, with 185 unit tests and the package. The speed was not measured again.
+- [x] Arrange `ox.ini` in sections. `ini.rs` has the order; a key counts wherever it is. A file without sections is sorted at the next write, and values, comments and unknown lines of the user stay.
+- [x] Choose the font from a list of installed fonts with characters of one width, as DirectWrite says. It changes at once.
+- [x] Icons on tabs as in Ferrum Navigator: none, by type (its part of the font Phosphor Fill, and its kinds of files), or those of Windows. The last ones are looked up by a thread of their own.
+
+All 23 suites pass in the virtual machine with 1.0.0, 677 checks, with 193 unit tests and the package. The speed was not measured again.
 
 ## 4. Native macOS release — M8
 

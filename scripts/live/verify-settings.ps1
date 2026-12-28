@@ -21,6 +21,27 @@ function Over([int]$index) {
     [Windows.Automation.AutomationElement]::FromHandle($script:tip).Current.Name
 }
 function IniOf([string]$folder) { Get-Content (Join-Path $folder 'ox.ini') -Raw }
+function Section([string]$ini, [string]$name) { [regex]::Match($ini, "(?s)\[$name\]\r?\n(.*?)(\r?\n\[|$)").Groups[1].Value }
+function Fonts($box) {
+    $h = [W]::FindWindowEx($box, 0, 'ComboBox', 0)
+    for ($i = 0; $i -lt [int][M]::SendMessageW($h, 0x146, 0, 0); $i++) { $t = [Text.StringBuilder]::new(200); [void][ComboText]::SendMessageW($h, 0x148, $i, $t); "$t" }
+}
+Add-Type 'using System;using System.Text;using System.Runtime.InteropServices;public static class ComboText{[DllImport("user32.dll",CharSet=CharSet.Unicode)]public static extern IntPtr SendMessageW(IntPtr h,uint m,IntPtr w,StringBuilder l);}'
+function SumOf($image, [Drawing.Rectangle]$area) {
+    $part = $image.Clone($area, $image.PixelFormat); $stream = [IO.MemoryStream]::new(); $part.Save($stream, [Drawing.Imaging.ImageFormat]::Bmp); $part.Dispose()
+    [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream.ToArray()))
+}
+# The lower part of the window without the status bar: only text.
+function Sum([string]$name) { $i = Picture $name; SumOf $i ([Drawing.Rectangle]::new(10, [int]($i.Height * 0.11), $i.Width - 60, [int]($i.Height * 0.7))); $i.Dispose() }
+function TabWidth([int]$index) { [void][W]::SetThreadDpiAwarenessContext(-4); [int][Acc]::Place($tabStrip, $index + 1)[2] }
+function TabSum([int]$index) {
+    $i = Picture 'settings-tab'; $r = [W+RECT]::new(); [void][W]::GetWindowRect($main, [ref]$r); $at = [Acc]::Place($tabStrip, $index + 1)
+    SumOf $i ([Drawing.Rectangle]::new([int]$at[0] - $r.L, [int]$at[1] - $r.T, [int]$at[2], [int]$at[3])); $i.Dispose()
+}
+function Screen([string]$name) {
+    $all = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $i = [Drawing.Bitmap]::new($all.Width, $all.Height); $g = [Drawing.Graphics]::FromImage($i)
+    $g.CopyFromScreen($all.Location, [Drawing.Point]::Empty, $all.Size); $g.Dispose(); $i.Save((Join-Path $TestOut "$name.png")); $i
+}
 $normal = Join-Path $TestData 'Oxied'
 try {
     $deep = "$fx\a folder & more\$('long' * 20)"; [void][IO.Directory]::CreateDirectory($deep); $file = "$deep\file.abc"; [IO.File]::WriteAllText($file, '{"a": 1234567890}')
@@ -46,6 +67,22 @@ try {
     Check 'Esc changes nothing' ((IniOf $normal) -eq $ini) ''
     [void](Over 0); if ($tip -ne 0) { (Picture 'settings-tip-dark' $tip).Dispose() }
 
+    # Sections, fonts and icons.
+    $heads = [regex]::Matches($ini, '(?m)^\[(.+)\]\r?$').ForEach({ $_.Groups[1].Value }) -join ','
+    Check 'ox.ini has sections' ($heads -eq 'Display,Editing,Files,Kept changes,Clipboard and filling,Search and compare,Highlighting,Input,Light theme,Dark theme,Languages,Icons,Shortcuts') $heads
+    Check 'and each value is in its own' ((Section $ini 'Display') -match 'theme=2' -and (Section $ini 'Dark theme') -match '#dark\.text' -and (Section $ini 'Shortcuts') -match '#key\.find=' -and (Section $ini 'Files') -match '#cache_mb') $heads
+    Menu 'Settings/Settings…'; [void](WaitFor { (Box 'Settings') -ne 0 }); $box = Box 'Settings'; $fonts = Fonts $box
+    Check 'the fonts of one width can be chosen' ('Consolas' -in $fonts -and 'Courier New' -in $fonts -and 'Segoe UI' -notin $fonts -and 'Arial' -notin $fonts) "$fonts"
+    BoxKeys $box '%f%{DOWN}'; Start-Sleep -Milliseconds 300; (Screen 'settings-fonts').Dispose(); BoxKeys $box '{ESC}{ESC}'; [void](WaitFor { [W]::IsWindowEnabled($main) })
+    $before = Sum 'settings-font-before'; Options '%f{DOWN}%z{DEL}{DEL}14'; Start-Sleep -Milliseconds 400; $after = Sum 'settings-font-after'
+    Check 'a font is used at once' ($before -ne $after -and (Section (IniOf $normal) 'Display') -match '(?m)^font=Courier New\r?$') (Section (IniOf $normal) 'Display')
+    Options '%f{UP}%z{DEL}{DEL}10'; $generic = TabWidth 0; (Picture 'settings-icons-generic').Dispose(); $first = TabSum 0
+    Options '%n'; $none = TabWidth 0; (Picture 'settings-icons-none').Dispose()
+    Check 'tabs can have no icons' ($generic - $none -ge 14) "$generic with, $none without"
+    Options '%y'; [void](WaitFor { (TabSum 0) -ne $first } 5000); Start-Sleep -Milliseconds 500; (Picture 'settings-icons-system').Dispose()
+    Check 'or those of Windows' ((TabWidth 0) -eq $generic -and (TabSum 0) -ne $first -and (IniOf $normal) -match '(?m)^icons=system') "$(TabWidth 0)"
+    Options '%g'; Check 'and those by type again' ((TabSum 0) -eq $first) ''; $ini = IniOf $normal
+
     # A change by hand while the program runs stays when it writes the file.
     [IO.File]::WriteAllText("$normal\ox.ini", ($ini -replace "font_size=10", "font_size=16") + "window_width=700`nfiles.json=.abc`nhistory_items=1`nbytes_per_row=8`ndark.ground=#102030`n")
     Options '%h'; Options '%h'; $now = IniOf $normal
@@ -57,6 +94,12 @@ try {
     $image = Picture 'settings-ini'; $color = $image.GetPixel([int]($image.Width / 2), [int]($image.Height * 0.7)); $image.Dispose()
     Check 'and the colors' ('{0:X2}{1:X2}{2:X2}' -f $color.R, $color.G, $color.B -eq '102030') "$color"
     Choose 111; Start-Sleep -Milliseconds 300; Check 'and the bytes in a row' (@((ViewText $hexView) -split "`n" -match '^[0-9A-F]+: ').Count -eq 3) (ViewText $hexView)
+    $code = Quit
+
+    # A file of the first version, without sections.
+    [IO.File]::WriteAllText("$normal\ox.ini", "# Settings of Oxied. Changes count from the next start.`n# mine`ntab=5`n`n# Window`n# Size of the window at the start, at 96 DPI (200 to 20000)`n#window_width=1200`nfuture=1`nkey.find=Ctrl+F9`n")
+    Launch -Keep '--no-session', $file; [void](WaitOpened 'file.abc'); Options '%s'; $now = IniOf $normal
+    Check 'a file without sections is sorted' ((Section $now 'Editing') -match '# mine\r?\ntab=5' -and (Section $now 'Shortcuts') -match '(?m)^key\.find=Ctrl\+F9' -and (Section $now 'Other') -match 'future=1' -and [regex]::Matches($now, 'window_width').Count -eq 1) $now
     $code = Quit
 
     # The program that takes everything along.

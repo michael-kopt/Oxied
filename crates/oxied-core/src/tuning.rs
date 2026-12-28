@@ -4,6 +4,7 @@
 
 use std::sync::OnceLock;
 
+use crate::ini::Item;
 use crate::settings::Settings;
 
 const KB: u64 = 1024;
@@ -38,7 +39,7 @@ macro_rules! tuning {
 }
 
 tuning! {
-    "Window": [
+    "Display": [
         window_width "window_width": i32 = 1200, 200, 20_000, 1, "Size of the window at the start, at 96 DPI";
         window_height "window_height": i32 = 760, 150, 20_000, 1, "Its height";
         margin "margin_px": u32 = 8, 0, 100, 1, "Space around the content of a view";
@@ -65,7 +66,7 @@ tuning! {
         journal "journal_kb": u64 = 4096, 64, 4 << 20, KB, "Kept changes are written anew above this";
         journal_again "journal_again_ms": u64 = 5000, 100, 600_000, 1, "After a failure, writing them is tried again";
     ]
-    "Text": [
+    "Editing": [
         row_characters "row_characters": usize = 4096, 256, 16_384, 1, "A longer line continues on the next row";
         look_back "look_back_kb": u64 = 64, 64, 16_384, KB, "How far back the start of a line is looked for";
         line_block "line_block_kb": usize = 1024, 16, 65_536, KB, "Lines are counted in parts of this size";
@@ -79,7 +80,7 @@ tuning! {
         convert_block "convert_block_kb": usize = 1024, 64, 65_536, KB, "The same for converting";
         convert_told "convert_told": usize = 10, 1, 1000, 1, "Characters that cannot be converted, of which the place is told";
     ]
-    "Colors for languages": [
+    "Highlighting": [
         colors_exact "colors_exact_mb": u64 = 64, 0, 1 << 20, MB, "In larger files the colors are a guess from the lines near";
         colors_line "colors_line_kb": usize = 32, 1, 65_536, KB, "Longer lines have none";
         colors_guess "colors_guess_kb": u64 = 1024, 0, 1 << 30, KB, "A guess is shown first when this much has to be read";
@@ -100,7 +101,7 @@ tuning! {
         sums_block "sums_block_kb": usize = 4096, 4, 65_536, KB, "Checksums read parts of this size";
         compare_tabs "compare_tabs": usize = 30, 1, 200, 1, "Open tabs that Compare offers";
     ]
-    "Copying and filling": [
+    "Clipboard and filling": [
         most_copied "most_copied_mb": u64 = 64, 1, 1024, MB, "Most that is copied to the clipboard";
         copied_at_once "copied_at_once_mb": u64 = 4, 1, 1024, MB, "Up to this, without a thread for it";
         most_digits "most_digits_mb": usize = 16, 1, 512, MB, "Most bytes that are copied as digits";
@@ -149,20 +150,13 @@ pub fn search_block() -> usize {
     get().longest_match * 16
 }
 
-/// A line for each in `ox.ini`, which changes nothing. Those that `has`
-/// knows are left out.
-pub fn lines(has: impl Fn(&str) -> bool) -> String {
-    let mut out = String::new();
-    for (heading, all) in ALL {
-        let mut part = String::new();
-        for (key, usual, low, high, what) in *all {
-            if has(key) {
-                continue;
-            }
-            part += &format!("# {what} ({low} to {high})\n#{key}={usual}\n");
-        }
-        if !part.is_empty() {
-            out += &format!("\n# {heading}\n{part}");
+/// The lines for `ox.ini`.
+pub fn items() -> Vec<Item> {
+    let mut out = Vec::new();
+    for &(section, all) in ALL {
+        for (key, usual, low, high, what) in all {
+            let what = format!("{what} ({low} to {high})");
+            out.push(Item::new(section, key, &usual.to_string(), &what));
         }
     }
     out
@@ -174,19 +168,13 @@ mod tests {
 
     #[test]
     fn every_line_is_understood_without_its_sign() {
-        let text = lines(|_| false);
-        let mut count = 0;
-        let mut plain = String::new();
-        for line in text.lines().filter(|line| line.contains('=')) {
-            let (_, value) = line.split_once('=').unwrap();
-            assert!(value.parse::<u64>().is_ok(), "{line}");
-            plain += line.trim_start_matches('#');
-            plain.push('\n');
-            count += 1;
-        }
-        assert!(count > 50);
+        let all = items();
+        assert!(all.len() > 50);
+        let plain: String = all
+            .iter()
+            .map(|i| format!("{}={}\n", i.key, i.usual))
+            .collect();
         assert_eq!(Tuning::read(&Settings::parse(&plain)), Tuning::default());
-        assert!(!lines(|key| key == "cache_mb").contains("cache_mb"));
     }
 
     #[test]

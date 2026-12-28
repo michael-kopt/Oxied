@@ -2,6 +2,7 @@
 
 use std::sync::OnceLock;
 
+use crate::ini::Item;
 use crate::settings::Settings;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -82,17 +83,12 @@ pub fn set(settings: &Settings) {
     let _ = NAMES.set(read(settings));
 }
 
-/// A line for each language, which changes nothing.
-pub fn lines(has: impl Fn(&str) -> bool) -> String {
-    let mut out = String::new();
-    for language in LANGUAGES.iter().filter(|language| !has(&key(language))) {
-        out += &format!("#{}={}\n", key(language), language.names.join(", "));
-    }
-    if !out.is_empty() {
-        let what = "\n# Names or endings of files, for the language that a file has at first\n";
-        out.insert_str(0, what);
-    }
-    out
+/// The lines for `ox.ini`.
+pub fn items() -> Vec<Item> {
+    let item = |language: &Language| {
+        Item::new("Languages", &key(language), &language.names.join(", "), "")
+    };
+    LANGUAGES.iter().skip(1).map(item).collect()
 }
 
 /// The place in [`LANGUAGES`] for a file with this name.

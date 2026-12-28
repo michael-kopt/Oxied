@@ -223,14 +223,23 @@ SETTINGS
 Settings > Settings has the usual ones in a window. They are in the file
 %APPDATA%\Oxied\ox.ini, and the data is in %LOCALAPPDATA%\Oxied.
 
+The font is one of those that are installed and have characters of one width.
+Tabs can have an icon by the type of the file, that of Windows, or none.
+Icons of Windows may come from other programs, whose parts are then loaded
+into Oxied. All of this changes at once.
+
 Settings > All Settings and Shortcuts opens the file. It has a line for every
-value that Oxied works with: limits, sizes and times, the colors of both
-themes, the names of files for each language, and the shortcuts. Remove the #
+value that Oxied works with, in sections: Display, Editing, Files, Kept
+changes, Clipboard and filling, Search and compare, Highlighting, Input, Light
+theme, Dark theme, Languages, Icons and Shortcuts. The sections are only for
+reading: a line counts wherever it is. A file without them is sorted when
+Oxied writes it the next time; your values and comments stay. Remove the #
 before a line and change what is after the =, for example
 
     cache_mb=512
     dark.ground=#101418
     files.toml=.toml, cargo.lock
+    icon.archive=zip 7z pak
     key.duplicate_line=Ctrl+Alt+D
 
 Save it and start Oxied again. The explanation before a number has its limits.

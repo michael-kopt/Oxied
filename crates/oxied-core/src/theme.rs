@@ -3,6 +3,7 @@
 
 use std::sync::OnceLock;
 
+use crate::ini::Item;
 use crate::settings::Settings;
 use crate::syntax::Kind;
 
@@ -27,6 +28,10 @@ pub struct Colors {
     pub edited: u32,
     /// The box around bytes that are no text.
     pub invalid: u32,
+    /// Icons of archives and disk images.
+    pub icon_archive: u32,
+    /// The other icons by type.
+    pub icon_file: u32,
 }
 
 pub const LIGHT: Colors = Colors {
@@ -41,6 +46,8 @@ pub const LIGHT: Colors = Colors {
     found: 0xEDD400,
     edited: 0xC24E00,
     invalid: 0xB80000,
+    icon_archive: 0xD29500,
+    icon_file: 0x000000,
 };
 
 pub const DARK: Colors = Colors {
@@ -55,6 +62,8 @@ pub const DARK: Colors = Colors {
     found: 0xEDD400,
     edited: 0xFFA640,
     invalid: 0xFF7070,
+    icon_archive: 0xE0B040,
+    icon_file: 0xFFFFFF,
 };
 
 /// The colors of languages, on the ground of the editor. The values are those
@@ -102,7 +111,7 @@ pub const DARK_SYNTAX: Syntax = Syntax {
 };
 
 impl Colors {
-    fn fields(&mut self) -> [(&'static str, &mut u32); 11] {
+    fn fields(&mut self) -> [(&'static str, &mut u32); 13] {
         [
             ("ground", &mut self.ground),
             ("text", &mut self.text),
@@ -115,6 +124,8 @@ impl Colors {
             ("found", &mut self.found),
             ("edited", &mut self.edited),
             ("invalid", &mut self.invalid),
+            ("icon_archive", &mut self.icon_archive),
+            ("icon_file", &mut self.icon_file),
         ]
     }
 }
@@ -188,20 +199,14 @@ pub fn get() -> &'static Themes {
     NOW.get_or_init(|| USUAL)
 }
 
-/// A line for each color, which changes nothing.
-pub fn lines(has: impl Fn(&str) -> bool) -> String {
-    let mut out = String::new();
+/// The lines for `ox.ini`.
+pub fn items() -> Vec<Item> {
+    let mut out = Vec::new();
     each(&mut USUAL.clone(), |key, value| {
-        if !has(key) {
-            out += &format!("#{key}=#{value:06X}\n");
-        }
+        let light = key.starts_with(NAMES[0]);
+        let section = if light { "Light theme" } else { "Dark theme" };
+        out.push(Item::new(section, key, &format!("#{value:06X}"), ""));
     });
-    if !out.is_empty() {
-        out.insert_str(
-            0,
-            "\n# Colors of the two themes: red, green and blue in hex\n",
-        );
-    }
     out
 }
 
@@ -215,7 +220,7 @@ mod tests {
         let themes = read(&Settings::parse(text));
         assert_eq!(themes[1].0.text, 0x123456);
         assert_eq!(themes[0], USUAL[0]);
-        assert_eq!(lines(|_| false).matches("\n#light.").count(), 20);
+        assert_eq!(items().len(), 44);
     }
 
     fn luminance(color: u32) -> f64 {

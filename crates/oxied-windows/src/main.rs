@@ -17,8 +17,10 @@ mod explorer;
 mod file_dialog;
 #[cfg(windows)]
 mod files;
+mod glyphs;
 #[cfg(windows)]
 mod goto;
+mod icons;
 mod ime;
 #[cfg(windows)]
 mod instance;

@@ -16,9 +16,10 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::Controls::{
     BP_CHECKBOX, BP_RADIOBUTTON, CDDS_ITEMPREPAINT, CDDS_PREPAINT, CDIS_DISABLED, CDIS_FOCUS,
-    CDIS_HOT, CDIS_SELECTED, CDRF_DODEFAULT, CDRF_NOTIFYITEMDRAW, CDRF_SKIPDEFAULT, CloseThemeData,
-    DrawThemeBackground, GetThemePartSize, LVM_GETHEADER, LVM_SETBKCOLOR, LVM_SETTEXTBKCOLOR,
-    LVM_SETTEXTCOLOR, NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR, OpenThemeData, SetWindowTheme, TS_DRAW,
+    CDIS_HOT, CDIS_SELECTED, CDRF_DODEFAULT, CDRF_NOTIFYITEMDRAW, CDRF_SKIPDEFAULT, COMBOBOXINFO,
+    CloseThemeData, DrawThemeBackground, GetComboBoxInfo, GetThemePartSize, LVM_GETHEADER,
+    LVM_SETBKCOLOR, LVM_SETTEXTBKCOLOR, LVM_SETTEXTCOLOR, NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR,
+    OpenThemeData, SetWindowTheme, TS_DRAW,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
@@ -174,6 +175,17 @@ fn color(hwnd: HWND) {
                 }
             }
             "edit" => look(child, dark, w!("DarkMode_CFD")),
+            "combobox" => {
+                look(child, dark, w!("DarkMode_CFD"));
+                let mut info = COMBOBOXINFO {
+                    cbSize: size_of::<COMBOBOXINFO>() as u32,
+                    ..Default::default()
+                };
+                // SAFETY: a live control, and an out-parameter of its size.
+                if unsafe { GetComboBoxInfo(child, &mut info) }.is_ok() {
+                    look(info.hwndList, dark, explorer);
+                }
+            }
             "static" => {}
             _ => look(child, dark, explorer),
         }

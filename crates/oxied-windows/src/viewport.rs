@@ -201,7 +201,7 @@ pub struct State {
     /// The picture is not of what the editor has now.
     stale: Cell<bool>,
     d2d: ID2D1Factory,
-    pub fonts: Fonts,
+    fonts: RefCell<Rc<Fonts>>,
     canvas: RefCell<Option<Canvas>>,
     palette: Cell<Palette>,
     content: RefCell<Content>,
@@ -307,7 +307,7 @@ impl Viewport {
             stale: Cell::new(true),
             // SAFETY: creates an object for this thread, which alone uses it.
             d2d: unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? },
-            fonts: Fonts::new()?,
+            fonts: RefCell::new(Rc::new(Fonts::new()?)),
             canvas: RefCell::new(None),
             palette: Cell::new(palette),
             content: RefCell::new(Content::Message(String::new())),
@@ -424,7 +424,7 @@ impl Viewport {
     /// The width at which nothing of the hex view is cut off, in pixels.
     pub fn full_width(&self, len: u64, format: Format) -> i32 {
         let Some(state) = state(self.0) else { return 0 };
-        let wide = hex_columns(len, format).end as f32 * state.fonts.width + 2.0 * margin();
+        let wide = hex_columns(len, format).end as f32 * state.fonts().width + 2.0 * margin();
         // SAFETY: reads system metrics; no preconditions.
         let bar = unsafe {
             use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
@@ -446,6 +446,17 @@ impl Viewport {
         };
         // SAFETY: a live window of this thread; the scroll bars change.
         let _ = unsafe { SetWindowTheme(self.0, theme, None) };
+        self.repaint();
+    }
+
+    /// Takes the font that was set last.
+    pub fn renew_font(&self) {
+        if let (Some(state), Ok(fonts)) = (state(self.0), Fonts::new()) {
+            state.fonts.replace(Rc::new(fonts));
+            state.now.set(true);
+            state.fit(self.0);
+            state.tell_change(self.0);
+        }
         self.repaint();
     }
 
@@ -555,17 +566,21 @@ impl State {
         }
     }
 
+    pub fn fonts(&self) -> Rc<Fonts> {
+        self.fonts.borrow().clone()
+    }
+
     /// Tells the editor how much can be seen.
     fn fit(&self, hwnd: HWND) {
-        self.fonts.snap(scale(hwnd));
+        self.fonts().snap(scale(hwnd));
         let Some(editor) = self.editor() else { return };
         let (pixels, scale) = (Self::pixels(hwnd), scale(hwnd));
         let count = |pixels: u32, margins: f32, each: f32| {
             ((pixels as f32 * scale - margins) / each).floor().max(1.0) as usize
         };
         let size = Size {
-            rows: count(pixels.height, margin(), self.fonts.height.get()),
-            columns: count(pixels.width, 2.0 * margin(), self.fonts.width),
+            rows: count(pixels.height, margin(), self.fonts().height.get()),
+            columns: count(pixels.width, 2.0 * margin(), self.fonts().width),
         };
         let mut editor = editor.borrow_mut();
         if editor.shows(self.view) {
@@ -587,8 +602,8 @@ impl State {
         });
         let (first, len, columns, left, row) = bars.unwrap_or((0, 0, 0, 0, 16));
         let (pixels, scale) = (Self::pixels(hwnd), scale(hwnd));
-        let rows = (pixels.height as f32 * scale / self.fonts.height.get()) as u64;
-        let seen = ((pixels.width as f32 * scale - 2.0 * margin()) / self.fonts.width) as usize;
+        let rows = (pixels.height as f32 * scale / self.fonts().height.get()) as u64;
+        let seen = ((pixels.width as f32 * scale - 2.0 * margin()) / self.fonts().width) as usize;
         let vertical = SCROLLINFO {
             cbSize: size_of::<SCROLLINFO>() as u32,
             fMask: SIF_ALL | SIF_DISABLENOSCROLL,
@@ -746,7 +761,7 @@ impl State {
             View::Text => tuning::get().row_characters,
         };
         let seen = State::pixels(hwnd).width as f32 * scale(hwnd) - 2.0 * margin();
-        let most = columns.saturating_sub((seen / self.fonts.width) as usize);
+        let most = columns.saturating_sub((seen / self.fonts().width) as usize);
         editor.set_left(self.view, left.min(most));
         self.tell_change(hwnd);
     }
@@ -861,11 +876,11 @@ impl State {
         };
         let scale = scale(hwnd);
         let (x, y) = (x as f32 * scale - margin(), y as f32 * scale - margin());
-        let index = (y / self.fonts.height.get()).max(0.0) as usize;
+        let index = (y / self.fonts().height.get()).max(0.0) as usize;
         let row = rows.get(index).or(rows.last())?;
         let line = self.line(hwnd, &row.text, frame.left);
         let cells = row.cells.len();
-        let past = ((x - line.x(cells)) / self.fonts.width).round();
+        let past = ((x - line.x(cells)) / self.fonts().width).round();
         let column = if past > 0.0 {
             row.column(cells) + past as usize
         } else {
@@ -886,7 +901,7 @@ impl State {
             )
         };
         let rows = self.editor().map_or(1, |_| {
-            (Self::pixels(hwnd).height as f32 * scale(hwnd) / self.fonts.height.get()) as i32
+            (Self::pixels(hwnd).height as f32 * scale(hwnd) / self.fonts().height.get()) as i32
         });
         // The largest value stands for a page.
         let lines = i32::try_from(lines).unwrap_or(rows).clamp(1, rows.max(1));
@@ -907,7 +922,7 @@ impl State {
 
     fn scroll(&self, hwnd: HWND, code: i32, bar: bool) {
         let page = i64::from(Self::pixels(hwnd).height) * 9 / 10;
-        let page = (page as f32 * scale(hwnd) / self.fonts.height.get()) as i64;
+        let page = (page as f32 * scale(hwnd) / self.fonts().height.get()) as i64;
         let mut info = SCROLLINFO {
             cbSize: size_of::<SCROLLINFO>() as u32,
             fMask: SIF_ALL | SIF_TRACKPOS,
@@ -958,8 +973,8 @@ impl State {
 
     fn line(&self, hwnd: HWND, text: &str, left: usize) -> Line {
         let wide = Self::pixels(hwnd).width as f32 * scale(hwnd);
-        self.fonts
-            .line(text, left, (wide / self.fonts.width) as usize + 1)
+        self.fonts()
+            .line(text, left, (wide / self.fonts().width) as usize + 1)
     }
 
     /// The offset at a point in pixels. When dragging, the byte under it
@@ -968,12 +983,12 @@ impl State {
         let (frame, format) = self.frame()?;
         let scale = scale(hwnd);
         let (x, y) = (x as f32 * scale - margin(), y as f32 * scale - margin());
-        let index = (y / self.fonts.height.get()).max(0.0) as usize;
+        let index = (y / self.fonts().height.get()).max(0.0) as usize;
         match &frame.rows {
             Rows::Hex(rows) => {
                 let row = rows.get(index).or(rows.last())?;
                 let columns = hex_columns(frame.len, format);
-                let column = x / self.fonts.width + frame.left as f32;
+                let column = x / self.fonts().width + frame.left as f32;
                 let byte = if column < columns.text as f32 - 1.0 {
                     let inside = (column - columns.bytes as f32).max(0.0);
                     format.index(inside as usize)
@@ -1024,7 +1039,7 @@ impl State {
                     let editor = editor.borrow();
                     (editor.len(), editor.format(), editor.left(self.view))
                 };
-                let column = (x as f32 * scale(hwnd) - margin()) / self.fonts.width + left as f32;
+                let column = (x as f32 * scale(hwnd) - margin()) / self.fonts().width + left as f32;
                 let on = column >= hex_columns(len, format).text as f32 - 1.0;
                 editor.borrow_mut().set_in_characters(on);
             }
@@ -1144,7 +1159,7 @@ impl State {
         match &shown {
             None => {
                 let wide = Self::pixels(hwnd).width as f32 * scale(hwnd);
-                let columns = ((wide - 2.0 * margin()) / self.fonts.width) as usize;
+                let columns = ((wide - 2.0 * margin()) / self.fonts().width) as usize;
                 for (i, text) in wrap(&self.message(), columns).into_iter().enumerate() {
                     picture.strips.push(Strip {
                         offset: i as u64,
@@ -1283,7 +1298,7 @@ impl State {
         focused: bool,
     ) {
         let columns = hex_columns(frame.len, format);
-        let width = self.fonts.width;
+        let width = self.fonts().width;
         let (mut digits, text, count) = match &row.bytes {
             Ok(bytes) => (format.digits(bytes), hex::characters(bytes), bytes.len()),
             Err(Miss::Pending(_)) => (String::from(".."), String::new(), 0),
@@ -1372,7 +1387,7 @@ impl State {
     /// The rows from the top of one to the end of another, in pixels.
     fn band(&self, hwnd: HWND, rows: Range<usize>) -> RECT {
         let (scale, pixels) = (scale(hwnd), Self::pixels(hwnd));
-        let row = (self.fonts.height.get() / scale).round() as i32;
+        let row = (self.fonts().height.get() / scale).round() as i32;
         let top = (margin() / scale).round() as i32;
         RECT {
             left: 0,
@@ -1548,7 +1563,7 @@ impl State {
                 continue;
             }
             let y = band.top as f32 * scale;
-            let height = self.fonts.height.get();
+            let height = self.fonts().height.get();
             let row = D2D_RECT_F {
                 left: 0.0,
                 top: y,
@@ -1576,7 +1591,7 @@ impl State {
                     &brushes.text
                 };
                 let at = (margin() + part.x, y);
-                let (fonts, marks) = (&self.fonts, &part.marked);
+                let (fonts, marks) = (&self.fonts(), &part.marked);
                 line.draw(target, fonts, brushes, ink, at, marks, &part.colors);
                 let place = |cells: &Range<usize>| D2D_RECT_F {
                     left: at.0 + line.x(cells.start).max(0.0),
@@ -1645,11 +1660,11 @@ impl State {
     fn make_caret(&self, hwnd: HWND) {
         let scale = scale(hwnd);
         let width = match self.view {
-            View::Hex if self.slim.get() => self.fonts.width / scale,
-            View::Hex => 2.0 * self.fonts.width / scale,
+            View::Hex if self.slim.get() => self.fonts().width / scale,
+            View::Hex => 2.0 * self.fonts().width / scale,
             View::Text => 2.0 / scale,
         };
-        let height = self.fonts.height.get() / scale;
+        let height = self.fonts().height.get() / scale;
         // SAFETY: this window just got the keyboard.
         unsafe {
             let _ = CreateCaret(hwnd, None, width.round() as i32, height.round() as i32);

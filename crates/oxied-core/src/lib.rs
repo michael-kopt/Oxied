@@ -17,6 +17,8 @@ pub mod encoding;
 pub mod find;
 pub mod hex;
 pub mod highlight;
+pub mod icon_kind;
+pub mod ini;
 pub mod inspect;
 pub mod jump;
 pub mod languages;

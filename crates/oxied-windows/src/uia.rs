@@ -421,8 +421,8 @@ impl Place {
         Self {
             origin,
             scale: viewport::scale(hwnd),
-            width: state.fonts.width,
-            height: state.fonts.height.get(),
+            width: state.fonts().width,
+            height: state.fonts().height.get(),
         }
     }
 

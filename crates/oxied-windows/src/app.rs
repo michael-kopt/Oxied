@@ -21,6 +21,7 @@ use oxied_core::settings::Settings;
 use oxied_core::source::{FileSource, OnDisk, Source};
 use oxied_core::tabs::{Opened, State, Tab, TabId, Tabs};
 use oxied_core::{APP_NAME, VERSION, hex, metrics, text};
+use oxied_core::{icon_kind, ini};
 use oxied_core::{theme, tuning};
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -68,6 +69,7 @@ use windows::core::{HSTRING, PCWSTR, PWSTR, Result, w};
 
 use crate::chrome::{self, StatusBar, TabStrip};
 use crate::files::{self, FILES};
+use crate::icons::{self, TabIcons, WM_APP_ICON};
 use crate::palette::{self, Palette};
 use crate::panel::{Panel, WM_APP_CHOSEN};
 use crate::viewport::{
@@ -238,7 +240,8 @@ struct App {
     /// What came of it while a question was open.
     converted: RefCell<Option<convert::Converted>>,
     /// The names on the tabs, and the title of the window.
-    names: RefCell<(Vec<String>, String)>,
+    names: RefCell<(Vec<(String, i32)>, String)>,
+    icons: RefCell<TabIcons>,
     /// Files that are not what was opened, and what the user knows of that.
     noticed: RefCell<HashMap<TabId, OnDisk>>,
     /// A thread looks at a file.
@@ -354,11 +357,13 @@ fn set_up() -> Option<Setup> {
     if let Some(at) = alone {
         paths.remove(at);
     }
+    ini::set_shortcuts(menu::key_items());
     let settings = files::settings_file().map(|path| Settings::load(&path));
     let mut settings = settings.unwrap_or_default();
     tuning::set(tuning::Tuning::read(&settings));
     theme::set(theme::read(&settings));
     languages::set(&settings);
+    icon_kind::set(&settings);
     draw::set_font(&settings.font, settings.font_size);
     convert::choose_ansi(settings.ansi);
     let mut note = files::start(&mut settings, alone.is_none());
@@ -686,6 +691,7 @@ impl App {
             converting: RefCell::default(),
             converted: RefCell::default(),
             names: RefCell::default(),
+            icons: RefCell::new(TabIcons::new(hwnd)),
             noticed: RefCell::default(),
             checking: Cell::new(false),
             copying: Cell::new(false),
@@ -768,6 +774,22 @@ impl App {
         let _ = unsafe { DeleteObject(old.into()) };
     }
 
+    /// Shows the icons that the settings say, at this resolution and in the
+    /// colors of now.
+    fn renew_icons(&self) {
+        let (mode, size) = (self.settings.borrow().icons, 16 * self.dpi() / 96);
+        let (new, old) = self
+            .icons
+            .borrow_mut()
+            .build(mode, size, &self.palette.get());
+        self.strip.set_images(new);
+        if let Some(old) = old {
+            icons::destroy_list(old);
+        }
+        self.names.borrow_mut().0.clear();
+        self.show_names();
+    }
+
     fn refresh_theme(&self) {
         let palette = Palette::current(self.settings.borrow().theme);
         if palette != self.palette.get() {
@@ -809,6 +831,7 @@ impl App {
         palette::frame(self.hwnd, palette.is_dark());
         menu_bar::set_popups(palette.popups());
         menu_bar::repaint(self.hwnd);
+        self.renew_icons();
         self.strip.repaint();
         self.strip.dress_tooltip(palette.is_dark());
         self.status.repaint();
@@ -1043,7 +1066,12 @@ impl App {
                 true => format!("\u{1F4CC} {name}"),
                 false => name,
             };
-            let names: Vec<String> = names.into_iter().zip(tabs.all()).map(pin).collect();
+            let mut icons = self.icons.borrow_mut();
+            let mut icon = |tab: &Tab| icons.place(&tab.path);
+            let named = names.into_iter().zip(tabs.all());
+            let names: Vec<_> = named
+                .map(|(name, tab)| (pin((name, tab)), icon(tab)))
+                .collect();
             (names, title, active)
         };
         let old = self.names.replace((names.clone(), title.clone()));
@@ -2019,6 +2047,15 @@ impl App {
                 let stopped = self.stop_tool() || self.stop_finding();
                 Some(LRESULT(isize::from(stopped)))
             }
+            WM_APP_ICON => {
+                // SAFETY: only the thread of `icons` posts this, with a box.
+                let found = unsafe { Box::from_raw(lparam.0 as *mut icons::Found) };
+                let new = self.icons.borrow_mut().on_found(*found);
+                if new {
+                    self.show_names();
+                }
+                Some(LRESULT(0))
+            }
             WM_APP_TOOL => {
                 // SAFETY: only the threads of `tools` post this, with a box.
                 let finished = unsafe { Box::from_raw(lparam.0 as *mut tools::Finished) };
@@ -2042,6 +2079,7 @@ impl App {
                     let _ = SetWindowPos(self.hwnd, None, to.left, to.top, width, height, flags);
                 }
                 self.update_font();
+                self.renew_icons();
                 for view in self.views() {
                     view.dpi_changed();
                 }

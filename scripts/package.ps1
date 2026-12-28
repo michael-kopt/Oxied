@@ -29,6 +29,7 @@ try {
     Copy-Item 'LICENSE-APACHE' "$stage\LICENSE-APACHE.txt"
     # So do the licenses of Rust's own library and of the packages.
     Copy-Item (Join-Path (rustc --print sysroot) 'share\doc\rust\COPYRIGHT-library.html') "$stage\THIRD-PARTY-RUST-LIBRARY.html"
+    Copy-Item 'crates\oxied-windows\assets\PHOSPHOR-LICENSE.txt' "$stage\THIRD-PARTY-PHOSPHOR.txt"
     $used = cargo tree --locked -p oxied-windows --edges normal --target $target --prefix none --format '{p}' |
         ForEach-Object { ($_ -split ' ')[0, 1] -join ' ' } | Sort-Object -Unique
     $text = foreach ($package in $packages | Where-Object { $_.source -and "$($_.name) v$($_.version)" -in $used } | Sort-Object name) {

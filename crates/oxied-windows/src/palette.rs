@@ -43,6 +43,8 @@ pub struct Palette {
     pub found_text: COLORREF,
     pub edited: COLORREF,
     pub invalid: COLORREF,
+    pub icon_archive: COLORREF,
+    pub icon_file: COLORREF,
     /// Not with a contrast theme.
     syntax: Option<&'static Syntax>,
 }
@@ -66,6 +68,8 @@ impl Palette {
                 found_text: system(COLOR_WINDOW),
                 edited: system(COLOR_WINDOWTEXT),
                 invalid: system(COLOR_WINDOWTEXT),
+                icon_archive: system(COLOR_BTNTEXT),
+                icon_file: system(COLOR_BTNTEXT),
                 syntax: None,
             }
         } else if theme == Theme::Dark || theme == Theme::System && windows_is_dark() {
@@ -96,6 +100,8 @@ impl Palette {
             found_text: from_rgb(colors.selected),
             edited: from_rgb(colors.edited),
             invalid: from_rgb(colors.invalid),
+            icon_archive: from_rgb(colors.icon_archive),
+            icon_file: from_rgb(colors.icon_file),
             syntax: Some(syntax),
         }
     }
