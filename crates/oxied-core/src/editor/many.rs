@@ -459,28 +459,89 @@ impl Editor {
         Ok((encoding::text(self.encoding, &out), out))
     }
 
-    // Bookmarks: the starts of lines.
+    // Bookmarks, and ranges with names.
 
-    pub fn marks(&self) -> &[u64] {
+    pub fn marks(&self) -> &[Mark] {
         &self.marks
     }
 
-    /// Sets a bookmark in the caret's line, or takes it away.
-    pub fn toggle_mark(&mut self) {
+    /// The start of the caret's line; in the hex view the caret itself.
+    fn mark_place(&self) -> u64 {
         let caret = self.place.caret;
         let at = match self.focus {
             View::Hex => Ok((caret, true)),
             View::Text => self.layout().line_start(&self.doc, caret),
         };
         // A line longer than that is looked back in has its mark at the caret.
-        let at = at.map_or(caret, |(at, known)| if known { at } else { caret });
-        match self.marks.binary_search(&at) {
-            Ok(place) => drop(self.marks.remove(place)),
+        at.map_or(caret, |(at, known)| if known { at } else { caret })
+    }
+
+    fn find_mark(&self, place: (u64, u64)) -> Result<usize, usize> {
+        self.marks.binary_search_by_key(&place, Mark::place)
+    }
+
+    /// Sets a bookmark in the caret's line, or takes it away.
+    pub fn toggle_mark(&mut self) {
+        let place = (self.mark_place(), 0);
+        match self.find_mark(place) {
+            Ok(index) => self.remove_mark(index),
+            Err(_) => self.set_mark(place, ""),
+        }
+    }
+
+    pub fn remove_mark(&mut self, index: usize) {
+        if index < self.marks.len() {
+            self.marks.remove(index);
+        }
+    }
+
+    /// What gets a name now, as offset and length: the selection, or the
+    /// bookmark of the caret's line.
+    pub fn mark_target(&self) -> (u64, u64) {
+        let range = self.selection();
+        if range.is_empty() || self.many() {
+            (self.mark_place(), 0)
+        } else {
+            (range.start, range.end - range.start)
+        }
+    }
+
+    /// The name of what is at exactly this place.
+    pub fn mark_name(&self, place: (u64, u64)) -> &str {
+        let found = self.find_mark(place).ok();
+        found.map_or("", |index| &self.marks[index].name)
+    }
+
+    /// Sets a bookmark or names a range. A range without a name is dropped.
+    pub fn set_mark(&mut self, place: (u64, u64), name: &str) {
+        let name: String = name
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .take(200)
+            .collect();
+        let name: Arc<str> = name.trim().into();
+        match self.find_mark(place) {
+            Ok(index) if place.1 > 0 && name.is_empty() => self.remove_mark(index),
+            Ok(index) => self.marks[index].name = name,
+            Err(_) if place.1 > 0 && name.is_empty() => {}
             Err(_) if self.marks.len() >= 10_000 => {
                 self.note = Some("There are 10,000 bookmarks already".into());
             }
-            Err(place) => self.marks.insert(place, at),
+            Err(index) => {
+                let (at, len) = place;
+                self.marks.insert(index, Mark { at, len, name });
+            }
         }
+    }
+
+    /// The shortest range with a name that has this byte, or the bookmark
+    /// there.
+    pub fn mark_at(&self, offset: u64) -> Option<&Mark> {
+        let there = |mark: &&Mark| {
+            !mark.name.is_empty()
+                && (mark.at..mark.at.saturating_add(mark.len.max(1))).contains(&offset)
+        };
+        self.marks.iter().filter(there).min_by_key(|mark| mark.len)
     }
 
     pub fn clear_marks(&mut self) {
@@ -496,16 +557,19 @@ impl Editor {
             self.marks
                 .iter()
                 .rev()
-                .find(|&&at| at < caret)
+                .find(|mark| mark.at < caret)
                 .or(self.marks.last())
         } else {
             self.marks
                 .iter()
-                .find(|&&at| at > caret)
+                .find(|mark| mark.at > caret)
                 .or(self.marks.first())
         };
         match found {
-            Some(&at) => self.command(self.focus, Command::Go(at)),
+            Some(mark) => {
+                let at = mark.at;
+                self.command(self.focus, Command::Go(at));
+            }
             None => self.note = Some("There are no bookmarks".into()),
         }
     }

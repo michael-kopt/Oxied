@@ -69,6 +69,8 @@ pub const WM_APP_PAINTED: u32 = WM_APP + 1;
 pub const WM_APP_CHANGED: u32 = WM_APP + 3;
 /// Sent to the parent when this view got the keyboard.
 pub const WM_APP_FOCUSED: u32 = WM_APP + 4;
+/// Asks the parent whether Esc stopped something of its own.
+pub const WM_APP_ESCAPE: u32 = WM_APP + 16;
 const CLASS: PCWSTR = w!("OxiedViewport");
 const MARGIN: f32 = 8.0;
 /// Between the columns of the hex view, in characters.
@@ -183,6 +185,8 @@ struct Picture {
     strips: Vec<Strip>,
     /// Where that is, and in which row.
     caret: Option<(f32, usize)>,
+    /// It is as wide as one character, not as two digits.
+    slim: bool,
 }
 
 pub struct State {
@@ -214,6 +218,8 @@ pub struct State {
     composed: RefCell<(String, usize)>,
     /// The first half of a character that comes in two messages.
     high: Cell<Option<u16>>,
+    /// The caret of Windows was made for the character column.
+    slim: Cell<bool>,
     /// Parts of a wheel's notch, down and to the right.
     wheel: Cell<(i32, i32)>,
     announced: RefCell<uia::Announced>,
@@ -310,6 +316,7 @@ impl Viewport {
             boxed: Cell::new(false),
             composed: RefCell::default(),
             high: Cell::new(None),
+            slim: Cell::new(false),
             wheel: Cell::new((0, 0)),
             announced: RefCell::default(),
         };
@@ -662,6 +669,9 @@ impl State {
         };
         match self.view {
             View::Text => self.input(hwnd, Input::Type(c.to_string().into(), false)),
+            View::Hex if self.in_characters() => {
+                self.input(hwnd, Input::Type(c.to_string().into(), false));
+            }
             View::Hex => {
                 if let Some(digit) = c.to_digit(16) {
                     self.input(hwnd, Input::Digit(digit as u8));
@@ -670,12 +680,16 @@ impl State {
         }
     }
 
+    fn in_characters(&self) -> bool {
+        self.editor().is_some_and(|e| e.borrow().in_characters())
+    }
+
     /// Takes what an input method has now, and what the user accepted.
     fn compose(&self, hwnd: HWND, what: u32) {
         if what & GCS_RESULTSTR.0 != 0 {
             let text = ime::text(hwnd, GCS_RESULTSTR);
             self.composed.replace(Default::default());
-            if !text.is_empty() {
+            if !text.is_empty() && (self.view == View::Text || self.in_characters()) {
                 self.input(hwnd, Input::Type(text.into(), true));
             }
         }
@@ -734,11 +748,15 @@ impl State {
                 let Some(editor) = self.editor() else {
                     return false;
                 };
-                let lines = self.view == View::Text && editor.borrow().spans_lines();
+                if self.view == View::Hex {
+                    // From the digits to the characters and back.
+                    let on = !editor.borrow().in_characters();
+                    editor.borrow_mut().set_in_characters(on);
+                    self.tell_change(hwnd);
+                    return true;
+                }
+                let lines = editor.borrow().spans_lines();
                 if shift || lines {
-                    if self.view == View::Hex {
-                        return false;
-                    }
                     let op = if shift { Op::Outdent } else { Op::Indent };
                     editor.borrow_mut().start(Job::Op(Arc::new(op), false));
                     self.tell_change(hwnd);
@@ -756,14 +774,24 @@ impl State {
         let to = match key {
             VK_ESCAPE => {
                 // One thing at a time, the most recent first.
-                let dropped = self.editor().is_some_and(|editor| {
-                    let mut editor = editor.borrow_mut();
-                    let marked = editor.marks_found();
-                    editor.drop_half() || editor.stop() || editor.drop_many() || {
-                        editor.set_marked(None);
-                        marked
-                    }
-                });
+                let half = self.editor().is_some_and(|e| e.borrow_mut().drop_half());
+                // SAFETY: plain values, for the live parent on this thread.
+                let stopped = !half
+                    && unsafe {
+                        GetParent(hwnd).is_ok_and(|parent| {
+                            SendMessageW(parent, WM_APP_ESCAPE, None, None).0 != 0
+                        })
+                    };
+                let dropped = half
+                    || stopped
+                    || self.editor().is_some_and(|editor| {
+                        let mut editor = editor.borrow_mut();
+                        let marked = editor.marks_found();
+                        editor.stop() || editor.drop_many() || {
+                            editor.set_marked(None);
+                            marked
+                        }
+                    });
                 if dropped {
                     self.tell_change(hwnd);
                 }
@@ -975,6 +1003,15 @@ impl State {
             return;
         }
         if let Some(offset) = self.offset_at(hwnd, x, y, shift) {
+            if !text && let Some(editor) = self.editor() {
+                let (len, format, left) = {
+                    let editor = editor.borrow();
+                    (editor.len(), editor.format(), editor.left(self.view))
+                };
+                let column = (x as f32 * scale(hwnd) - MARGIN) / self.fonts.width + left as f32;
+                let on = column >= hex_columns(len, format).text as f32 - 1.0;
+                editor.borrow_mut().set_in_characters(on);
+            }
             self.command(hwnd, Command::Place(offset, shift));
             self.dragging.set(true);
             // SAFETY: a live window of this thread; released in WM_LBUTTONUP.
@@ -1232,6 +1269,14 @@ impl State {
         }
         let byte = |offset: u64| (offset.saturating_sub(row.offset)).min(count as u64) as usize;
         let mut marked = (Vec::new(), Vec::new());
+        let mut found = (Vec::new(), Vec::new());
+        for hit in &frame.hits {
+            let (from, to) = (byte(hit.start), byte(hit.end));
+            if from < to {
+                found.0.push(format.column(from)..format.column(to - 1) + 2);
+                found.1.push(from..to);
+            }
+        }
         let more = frame.more.iter().map(|sel| sel.range());
         for range in std::iter::once(frame.selection.clone()).chain(more) {
             let (from, to) = (byte(range.start), byte(range.end));
@@ -1242,19 +1287,19 @@ impl State {
                 marked.1.push(from..to);
             }
         }
-        let part = |column: usize, text, dim, marked| Part {
+        let part = |column: usize, text, dim, marked, found| Part {
             x: (column as f32 - frame.left as f32).max(0.0) * width,
             left: frame.left.saturating_sub(column),
             text,
             dim,
-            marked: Mark::arrange(marked, Vec::new()),
+            marked: Mark::arrange(marked, found),
         };
         let mut strip = Strip {
             offset: row.offset,
             parts: vec![
-                part(0, offset, true, Vec::new()),
-                part(columns.bytes, digits, false, marked.0),
-                part(columns.text, text, false, marked.1),
+                part(0, offset, true, Vec::new(), Vec::new()),
+                part(columns.bytes, digits, false, marked.0, found.0),
+                part(columns.text, text, false, marked.1, found.1),
             ],
             kept: frame.marks.iter().any(|at| (row.offset..end).contains(at)),
             ..Default::default()
@@ -1266,11 +1311,18 @@ impl State {
             let byte = (frame.caret - row.offset) as usize;
             let x = |column: usize| (column as f32 - frame.left as f32) * width;
             let digits = x(columns.bytes + format.column(byte));
-            if !focused {
+            let character = x(columns.text + byte);
+            // The other column has a box, and both when another window has
+            // the keyboard.
+            if !focused || frame.chars {
                 strip.boxes.push((digits, 2.0 * width));
             }
-            strip.boxes.push((x(columns.text + byte), width));
-            picture.caret = Some((digits, picture.strips.len()));
+            if !focused || !frame.chars {
+                strip.boxes.push((character, width));
+            }
+            let caret = if frame.chars { character } else { digits };
+            picture.caret = Some((caret, picture.strips.len()));
+            picture.slim = frame.chars;
         }
         picture.strips.push(strip);
     }
@@ -1357,6 +1409,9 @@ impl State {
         }
         // SAFETY: asks who has the keyboard; the caret is then this window's.
         if unsafe { GetFocus() } == hwnd {
+            if self.slim.replace(new.slim) != new.slim {
+                self.make_caret(hwnd);
+            }
             let (scale, place) = (scale(hwnd), new.caret);
             let (x, y) = place.map_or((-100, -100), |(x, row)| {
                 let x = ((MARGIN + x) / scale).round() as i32;
@@ -1524,6 +1579,7 @@ impl State {
     fn make_caret(&self, hwnd: HWND) {
         let scale = scale(hwnd);
         let width = match self.view {
+            View::Hex if self.slim.get() => self.fonts.width / scale,
             View::Hex => 2.0 * self.fonts.width / scale,
             View::Text => 2.0 / scale,
         };

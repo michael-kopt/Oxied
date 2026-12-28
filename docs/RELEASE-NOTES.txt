@@ -14,7 +14,13 @@ An early build. Not for daily use: keep copies of files that matter.
 - Commands for lines, letter case, blanks and comments; word completion
 - Rectangles, several selections, and a column editor for text and numbers
 - Finds and replaces text, escapes and regular expressions, in a selection, a
-  file of any size or all tabs; bookmarks
+  file of any size or all tabs
+- Finds bytes with open places, such as 48 8B ?? 00
+- Bookmarks and ranges with names
+- Copies bytes as hex, array, dump or Base64, fills with a pattern, inserts
+  files; characters can be typed into the hex view
+- Shows the bytes at the caret as numbers and characters in both byte orders
+- Compares two files or tabs, and computes checksums
 - Shortcuts that can be changed; a clipboard history that is never stored
 - Saves through a checked new file, or writes changed bytes in place
 - Opens the same tabs again, with changes that were not saved, also after a
@@ -23,6 +29,6 @@ An early build. Not for daily use: keep copies of files that matter.
 - Tabs can be moved, pinned and renamed; a menu closes several at once
 - Light and Dark follow Windows in all windows; contrast themes are respected
 
-Not there yet: searching for bytes, comparing files, colors for languages.
+Not there yet: colors for languages.
 Matches of more than 64 KB are not found.
 In text, a line of more than 4,096 characters continues on the next row.

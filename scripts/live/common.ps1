@@ -71,6 +71,15 @@ public static class Acc {
             if (state == 0 || ((int)Get(root, "accState", i) & state) != 0) names.Add((string)Get(root, "accName", i) ?? "");
         return names.ToArray();
     }
+    // The rows of a list with all of their columns. Its last part is the header.
+    public static string[] Rows(IntPtr h) {
+        var iid = new Guid("00020400-0000-0000-C000-000000000046"); object root;
+        if (AccessibleObjectFromWindow(h, 0xFFFFFFFC, ref iid, out root) != 0) return new string[0];
+        var rows = new System.Collections.Generic.List<string>();
+        int count = Math.Min(200, (int)Get(root, "accChildCount") - 1);
+        for (int i = 1; i <= count; i++) rows.Add(((string)Get(root, "accName", i) ?? "") + " | " + ((string)Get(root, "accDescription", i) ?? ""));
+        return rows.ToArray();
+    }
     // Where the entry with this number is on the screen: left, top, width, height.
     public static int[] Place(IntPtr h, int number) {
         var iid = new Guid("00020400-0000-0000-C000-000000000046"); object root;
@@ -188,7 +197,7 @@ function Choose([int]$id) { [void][W]::PostMessage($main, 0x111, $id, 0); Start-
 # as in 'Text/Line Operations/Join Lines'.
 function Menu([string]$path) {
     if (-not (WaitFor { [W]::Front($script:main) } 2000)) { throw 'not in front: input not sent' }
-    $parts = $path -split '/'; $letter = @{ File = 'f'; Edit = 'e'; Text = 'x'; Selection = 'i'; Search = 's'; View = 'v'; Encoding = 'n'; Language = 'l'; Settings = 't'; Window = 'w' }[$parts[0]]
+    $parts = $path -split '/'; $letter = @{ File = 'f'; Edit = 'e'; Text = 'x'; Selection = 'i'; Search = 's'; View = 'v'; Tools = 'o'; Encoding = 'n'; Language = 'l'; Settings = 't'; Window = 'w' }[$parts[0]]
     $keys = "%$letter"; $at = $parts[0]
     foreach ($part in $parts[1..($parts.Count - 1)]) {
         $all = @([M]::Items($script:main, $at) -replace '\t.*' -replace '^\*' -ne ''); $place = [array]::IndexOf($all, $part)
@@ -205,6 +214,18 @@ function BoxKeys($box, [string]$keys) {
     Start-Sleep -Milliseconds 100; [Windows.Forms.SendKeys]::SendWait($keys); Start-Sleep -Milliseconds 150
 }
 function BoxText($box) { (([Windows.Automation.AutomationElement]::FromHandle($box).FindAll('Children', [Windows.Automation.Condition]::TrueCondition)) | ForEach-Object { $_.Current.Name }) -join ' | ' }
+# A panel by what its title starts with, once it can be seen.
+function PanelOf([string]$title, [int]$ms = 5000) {
+    $script:panel = 0
+    [void](WaitFor {
+        $at = 0
+        while (($at = [W]::FindWindowEx(0, $at, 'OxiedPanel', 0)) -ne 0) { if ([W]::IsWindowVisible($at) -and [Windows.Automation.AutomationElement]::FromHandle($at).Current.Name.StartsWith($title)) { $script:panel = $at; return $true } }
+        $false
+    } $ms); $script:panel
+}
+function PanelTitle($panel) { [Windows.Automation.AutomationElement]::FromHandle($panel).Current.Name }
+# Its rows, all of their columns.
+function PanelRows($panel) { [Acc]::Rows([W]::FindWindowEx($panel, 0, 'SysListView32', 0)) }
 # Whether the active file has this text now.
 function Has([string]$want, [int]$ms = 4000) { WaitFor { ($script:seen = Everything) -ceq $want } $ms }
 # Whether the program asks something; and the answer to it, y or n.

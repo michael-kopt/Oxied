@@ -8,6 +8,7 @@
 
 pub mod added;
 mod codepages;
+pub mod compare;
 pub mod convert;
 pub mod digest;
 pub mod document;
@@ -15,6 +16,7 @@ pub mod editor;
 pub mod encoding;
 pub mod find;
 pub mod hex;
+pub mod inspect;
 pub mod jump;
 pub mod languages;
 pub mod lines;
@@ -29,6 +31,7 @@ pub mod save;
 pub mod session;
 pub mod settings;
 pub mod source;
+pub mod sums;
 pub mod tabs;
 pub mod text;
 pub mod theme;

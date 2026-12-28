@@ -217,7 +217,7 @@ fn operation(id: u16, language: usize) -> std::result::Result<Option<Op>, String
 }
 
 impl App {
-    fn note(&self, text: &str) {
+    pub(super) fn note(&self, text: &str) {
         if let Some(editor) = self.editor() {
             editor.borrow_mut().tell(text);
         }
@@ -228,6 +228,7 @@ impl App {
     pub(super) fn on_edit(&self, id: u16) -> bool {
         let Some(editor) = self.editor() else {
             match id {
+                DIFFERENCES => self.show_differences(),
                 CHARACTERS => self.show_characters(),
                 HISTORY => self.show_history(),
                 COLUMN_MODE => self.about_columns(),
@@ -315,6 +316,7 @@ impl App {
                 editor.borrow_mut().set_language(usize::from(id - LANGUAGE));
                 self.refresh_menu();
             }
+            _ if self.on_tools(id, &editor) => {}
             _ => return self.on_settings(id),
         }
         true
@@ -477,7 +479,7 @@ impl App {
         if which == Which::Results as usize {
             return self.go_to_result(row);
         }
-        if self.editor().is_none() {
+        if self.tool_chosen(which, row) || self.editor().is_none() {
             return;
         }
         if which == Which::Characters as usize {

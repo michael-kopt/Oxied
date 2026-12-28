@@ -185,7 +185,22 @@ pub struct Look {
     pub locked: bool,
     /// The place in the list of languages.
     pub language: usize,
-    pub marks: Vec<u64>,
+    pub marks: Vec<Mark>,
+}
+
+/// A bookmark, or with a length a range that has a name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mark {
+    pub at: u64,
+    pub len: u64,
+    /// Empty for a bookmark that was only set.
+    pub name: Arc<str>,
+}
+
+impl Mark {
+    fn place(&self) -> (u64, u64) {
+        (self.at, self.len)
+    }
 }
 
 /// What the user has to decide before the file can be edited.
@@ -258,6 +273,8 @@ pub struct Frame {
     pub hits: Vec<Range<u64>>,
     /// Lines with a bookmark.
     pub marks: Vec<u64>,
+    /// The keyboard is in the character column.
+    pub chars: bool,
     /// `false` when some of it is still being read.
     pub complete: bool,
 }
@@ -312,8 +329,10 @@ pub struct Editor {
     spaces: bool,
     language: usize,
     locked: bool,
-    /// The starts of lines with a bookmark, in order.
-    marks: Vec<u64>,
+    /// In order. A bookmark is at the start of its line.
+    marks: Vec<Mark>,
+    /// What is typed into the hex view are characters, not digits.
+    chars: bool,
     /// Where a selection was begun, and whether as a rectangle.
     begun: Option<(u64, bool)>,
     /// The selections before each that was added.
@@ -400,6 +419,7 @@ impl Editor {
             language: 0,
             locked: false,
             marks: Vec::new(),
+            chars: false,
             begun: None,
             past: Vec::new(),
             scope: None,
@@ -630,7 +650,8 @@ impl Editor {
             rect: None,
         };
         self.marks = other.marks.clone();
-        self.marks.retain(|&at| at <= len);
+        self.marks
+            .retain(|mark| mark.at.saturating_add(mark.len) <= len);
         self.past.clear();
         (self.begun, self.scope) = (None, None);
         self.count_lines();
@@ -772,7 +793,28 @@ impl Editor {
             self.focus = view;
             self.place.goal = None;
             self.place.half = None;
+            self.chars = false;
         }
+    }
+
+    /// Whether the keyboard is in the character column of the hex view.
+    pub fn in_characters(&self) -> bool {
+        self.chars && self.focus == View::Hex
+    }
+
+    pub fn set_in_characters(&mut self, on: bool) {
+        if on {
+            self.set_focus(View::Hex);
+        }
+        if self.chars != on {
+            self.chars = on;
+            self.place.half = None;
+        }
+    }
+
+    /// The bytes from the caret on, no more than so many.
+    pub fn at_caret(&self, count: usize) -> Result<Vec<u8>, Miss> {
+        self.doc.read(self.place.caret, count)
     }
 
     pub fn set_wrap(&mut self, wrap: bool) {
@@ -1134,7 +1176,23 @@ impl Editor {
             Ok(false)
         };
         match input {
-            Input::Type(..) | Input::Enter if hex => Ok(false),
+            Input::Enter if hex => Ok(false),
+            Input::Type(text, alone) if hex => {
+                let bytes = match self.one_by_one(text, *alone) {
+                    Ok(bytes) => bytes,
+                    Err(why) => return refuse(self, &why),
+                };
+                let mut range = selected;
+                if fixed {
+                    range.end = range.start + bytes.len() as u64;
+                    if range.end > self.len() {
+                        return refuse(self, FIXED);
+                    }
+                }
+                let kind = if *alone { Kind::Alone } else { Kind::Typed };
+                self.commit(range, bytes, kind);
+                Ok(true)
+            }
             Input::Type(..) | Input::Enter => {
                 let (text, alone) = match input {
                     Input::Type(text, alone) => (&**text, *alone),
@@ -1313,6 +1371,24 @@ impl Editor {
         })
     }
 
+    /// What is typed into the character column: a byte for each, as it shows
+    /// them. What comes as a whole is as it would be in a text.
+    fn one_by_one(&self, text: &str, whole: bool) -> Result<Vec<u8>, String> {
+        if whole {
+            return self.encoded(text);
+        }
+        let byte = |c: char| match c {
+            _ if c.is_ascii() => Ok(c as u8),
+            _ => match self.encoded(c.encode_utf8(&mut [0; 4]))?[..] {
+                [byte] => Ok(byte),
+                _ => Err(format!(
+                    "{c} is more than one byte; type it in the text view"
+                )),
+            },
+        };
+        text.chars().map(byte).collect()
+    }
+
     /// The bytes that pasting puts into a view.
     fn pasted(&self, view: View, clip: &Clip) -> Result<Vec<u8>, String> {
         let text = clip.text.as_deref().unwrap_or_default();
@@ -1322,6 +1398,7 @@ impl Editor {
             {
                 Ok(bytes.to_vec())
             }
+            (_, View::Hex) if self.chars => self.encoded(text),
             (_, View::Hex) => crate::hex::parse(text)
                 .ok_or_else(|| "This is no hex; paste it in the text view".into()),
             // Lines end as they do in the rest of the file.
@@ -1357,10 +1434,22 @@ impl Editor {
         let top = &mut self.place.top[View::Text as usize];
         *top = changes.iter().fold(*top, |top, change| change.moved(top));
         let moved = |at: u64| changes.iter().fold(at, |at, change| change.moved(at));
-        for at in &mut self.marks {
-            *at = moved(*at);
-        }
-        self.marks.dedup();
+        self.marks.retain_mut(|mark| {
+            let range = mark.len > 0;
+            let end = moved(mark.at.saturating_add(mark.len));
+            mark.at = moved(mark.at);
+            mark.len = if range { end - mark.at } else { 0 };
+            // A range goes with its last byte.
+            !range || mark.len > 0
+        });
+        self.marks.sort_by_key(Mark::place);
+        self.marks.dedup_by(|later, first| {
+            let same = later.place() == first.place();
+            if same && first.name.is_empty() {
+                first.name = later.name.clone();
+            }
+            same
+        });
         self.begun = self.begun.map(|(at, rect)| (moved(at), rect));
         // What is put in at its end belongs to it.
         let inside = |scope: Range<u64>| {
@@ -1814,19 +1903,19 @@ impl Editor {
         self.doc.pager().want(1 + view as usize, missing);
         let seen = |range: &Range<u64>| range.end >= top && range.start <= bottom;
         let more = self.place.more.iter().filter(|sel| seen(&sel.range()));
-        let marks = self.marks.iter().filter(|&&at| at >= top && at <= bottom);
         let text = view == View::Text;
+        let row = if text { 0 } else { self.format.row as u64 - 1 };
+        let bottom = bottom.saturating_add(row);
+        let marks = self.marks.iter().map(|mark| mark.at);
+        let marks = marks.filter(|&at| at >= top && at <= bottom);
         Frame {
             rows,
             more: more.copied().collect(),
             rect_right: self.place.rect.is_some_and(|rect| rect.to.1 >= rect.from.1),
             rect: self.place.rect.filter(|_| text).map(Rect::columns),
-            hits: if text {
-                self.hits(top, bottom)
-            } else {
-                Vec::new()
-            },
-            marks: marks.copied().collect(),
+            hits: self.hits(top, bottom.saturating_add(1)),
+            marks: marks.collect(),
+            chars: view == View::Hex && self.chars,
             left: self.place.left[view as usize],
             caret: self.place.caret,
             pad: if text { self.place.pad } else { 0 },
@@ -1867,6 +1956,7 @@ fn mark(encoding: Encoding, head: &[u8]) -> u64 {
 }
 
 #[cfg(test)]
+#[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
     use crate::ops::Op;
@@ -2700,10 +2790,12 @@ mod tests {
         let mut rig = open(numbered(9), 99);
         rig.go(View::Text, Command::Place(9, false));
         rig.editor.toggle_mark();
-        assert_eq!(rig.editor.marks(), [7]);
+        let starts =
+            |rig: &Rig| -> Vec<u64> { rig.editor.marks().iter().map(|mark| mark.at).collect() };
+        assert_eq!(starts(&rig), [7]);
         rig.go(View::Text, Command::Place(0, false));
         rig.put(Input::Type("ab".into(), false));
-        assert_eq!(rig.editor.marks(), [9]);
+        assert_eq!(starts(&rig), [9]);
         rig.editor.next_mark(false);
         rig.until(|editor| !editor.waiting());
         assert_eq!(rig.editor.caret(), 9);
@@ -2715,6 +2807,90 @@ mod tests {
         op(&mut rig, Op::DeleteLines);
         assert_eq!(rig.bytes(), before);
         assert!(rig.editor.note().unwrap().contains("locked"));
+    }
+
+    #[test]
+    fn ranges_have_names_and_move_with_their_bytes() {
+        let mut rig = open((0..100).collect(), 99);
+        rig.editor.set_focus(View::Hex);
+        rig.editor.toggle_overwrite();
+        rig.editor.show_range(10..20);
+        assert_eq!(rig.editor.mark_target(), (10, 10));
+        rig.editor.set_mark((10, 10), "head");
+        rig.editor.set_mark((10, 0), "");
+        let all = |rig: &Rig| -> Vec<(u64, u64, String)> {
+            let marks = rig.editor.marks().iter();
+            marks.map(|m| (m.at, m.len, m.name.to_string())).collect()
+        };
+        let edit = |rig: &mut Rig, range: Range<u64>, input| {
+            rig.editor.show_range(range);
+            rig.until(|editor| !editor.waiting());
+            rig.editor.input(View::Hex, input);
+            rig.until(|editor| !editor.waiting());
+        };
+        let two = || {
+            Input::Paste(Clip {
+                text: None,
+                bytes: Some(([1, 2][..].into(), None)),
+            })
+        };
+        edit(&mut rig, 0..0, two());
+        assert_eq!(all(&rig), [(12, 0, "".into()), (12, 10, "head".into())]);
+        // Inside it grows, at its end it does not.
+        edit(&mut rig, 15..15, two());
+        edit(&mut rig, 24..24, two());
+        assert_eq!(all(&rig)[1], (12, 12, "head".into()));
+        assert_eq!(rig.editor.mark_at(20).unwrap().name.as_ref(), "head");
+        assert!(rig.editor.mark_at(24).is_none());
+        edit(&mut rig, 11..30, Input::Erase);
+        assert_eq!(all(&rig), [(11, 0, "".into())]);
+        rig.editor.set_mark((11, 0), " a\nname ");
+        assert_eq!(all(&rig), [(11, 0, "a name".into())]);
+        rig.editor.remove_mark(0);
+        assert!(rig.editor.marks().is_empty());
+    }
+
+    #[test]
+    fn characters_are_typed_into_the_hex_view() {
+        let mut rig = open(b"\0abcdef".to_vec(), 99);
+        rig.editor.set_focus(View::Hex);
+        rig.editor.set_in_characters(true);
+        rig.go(View::Hex, Command::Place(5, false));
+        rig.editor.input(View::Hex, Input::Type("X".into(), false));
+        rig.editor.input(View::Hex, Input::Type("€".into(), false));
+        rig.until(|editor| !editor.waiting());
+        assert!(rig.editor.note().unwrap().contains("more than one byte"));
+        rig.editor.input(View::Hex, Input::Type("Y".into(), false));
+        // Nothing gets longer while it overwrites.
+        rig.editor.input(View::Hex, Input::Type("Z".into(), false));
+        rig.until(|editor| !editor.waiting());
+        assert_eq!(rig.bytes(), b"\0abcdXY");
+        rig.editor.set_focus(View::Text);
+        assert!(!rig.editor.in_characters());
+    }
+
+    #[test]
+    fn bytes_are_found_in_both_views() {
+        let mut bytes = vec![0; 300];
+        bytes[100..104].copy_from_slice(&[0xD8, 0xFF, 0xE0, 0x10]);
+        let mut rig = open(bytes, 99);
+        let query = crate::find::Query {
+            text: "FF ?? 10".into(),
+            mode: crate::find::Mode::Bytes,
+            ..Default::default()
+        };
+        let finder = Arc::new(Finder::new(&query).unwrap());
+        rig.editor.set_marked(Some(finder.clone()));
+        for back in [false, true] {
+            let finder = finder.clone();
+            job(&mut rig, Job::Find { finder, back });
+            assert_eq!(rig.editor.selection(), 101..104);
+        }
+        for view in View::BOTH {
+            if rig.editor.shows(view) {
+                rig.until(|editor| editor.frame(view).hits == [101..104]);
+            }
+        }
     }
 
     #[test]

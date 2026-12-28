@@ -6,6 +6,7 @@
 
 use std::io;
 use std::ops::Range;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -14,7 +15,7 @@ use crate::encoding::{Encoding, decode, encode, put};
 use crate::find::{Finder, Template, Text, is_word};
 use crate::pieces::{ADDED, Piece};
 use crate::rows::width;
-use crate::source::{Progress, Source};
+use crate::source::{FileSource, Progress, Source};
 
 /// Lines are read in parts of this size.
 const PART: u64 = if cfg!(test) { 64 } else { 4 * 1024 * 1024 };
@@ -120,7 +121,21 @@ pub enum Op {
         /// Only the match that is selected.
         one: bool,
     },
+    /// Bytes in the place of the selection. With `true` they overwrite as
+    /// many as they are, from its start.
+    Put(Supply, bool),
 }
+
+/// Where bytes come from that may be very many.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Supply {
+    /// The same ones again and again, until there are so many.
+    Fill(Vec<u8>, u64),
+    File(PathBuf),
+}
+
+/// More than this is not filled at once.
+pub const MOST_FILLED: u64 = 64 << 30;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fill {
@@ -972,6 +987,104 @@ impl Number {
     }
 }
 
+/// The bytes as pieces of what was added.
+fn supply(snapshot: &Snapshot, from: &Supply, progress: &Progress) -> Done<Vec<Piece>> {
+    const BLOCK: usize = 4 * 1024 * 1024;
+    let mut parts: Vec<Piece> = Vec::new();
+    let add = |bytes: &[u8]| -> Done<Piece> {
+        Ok(Piece {
+            start: ADDED + snapshot.added().append(bytes).map_err(told)?,
+            len: bytes.len() as u64,
+        })
+    };
+    match from {
+        Supply::Fill(pattern, len) => {
+            if pattern.is_empty() {
+                return Err("The pattern is empty".into());
+            }
+            if *len > MOST_FILLED {
+                return Err("This is more than 64 GB".into());
+            }
+            if *len == 0 {
+                return Ok(parts);
+            }
+            // One block is there many times.
+            let whole = (BLOCK / pattern.len()).max(1) * pattern.len();
+            let size = (whole as u64).min(*len);
+            let block: Vec<u8> = pattern
+                .iter()
+                .copied()
+                .cycle()
+                .take(size as usize)
+                .collect();
+            let block = add(&block)?;
+            let mut rest = *len;
+            while rest > 0 {
+                let len = rest.min(block.len);
+                parts.push(Piece { len, ..block });
+                rest -= len;
+            }
+        }
+        Supply::File(path) => {
+            let source = FileSource::open(path).map_err(told)?;
+            let (mut at, len) = (0, source.len());
+            let mut bytes = vec![0; BLOCK];
+            while at < len {
+                if progress.cancel.load(Ordering::Relaxed) {
+                    return Err("it was stopped".into());
+                }
+                let count = (BLOCK as u64).min(len - at) as usize;
+                let read = source.read_at(at, &mut bytes[..count]).map_err(told)?;
+                if read == 0 {
+                    return Err("the file is shorter than it was".into());
+                }
+                let new = add(&bytes[..read])?;
+                match parts.last_mut() {
+                    Some(last) if last.start + last.len == new.start => last.len += new.len,
+                    _ => parts.push(new),
+                }
+                at += read as u64;
+                progress.done.store(at, Ordering::Relaxed);
+            }
+        }
+    }
+    Ok(parts)
+}
+
+fn put_bytes(
+    snapshot: &Snapshot,
+    from: &Supply,
+    over: bool,
+    sel: Sel,
+    progress: &Progress,
+) -> Done<Outcome> {
+    let mut range = sel.range();
+    let parts = supply(snapshot, from, progress)?;
+    let len: u64 = parts.iter().map(|part| part.len).sum();
+    if over {
+        let end = range.start.checked_add(len);
+        range.end = end
+            .filter(|end| *end <= snapshot.len())
+            .ok_or("Too long to overwrite what follows; press Insert first")?;
+    }
+    if range.is_empty() && len == 0 {
+        return Ok(Outcome {
+            sels: vec![sel],
+            ..Default::default()
+        });
+    }
+    Ok(Outcome {
+        sels: vec![Sel {
+            anchor: range.start,
+            caret: range.start + len,
+            pad: 0,
+        }],
+        edits: vec![(range, parts)],
+        count: 1,
+        note: None,
+    })
+}
+
 /// Finds out what an operation does to a revision.
 pub fn run(
     snapshot: &Snapshot,
@@ -982,6 +1095,9 @@ pub fn run(
 ) -> Done<Outcome> {
     let mut sels = sels.to_vec();
     sels.sort_by_key(|sel| sel.range().start);
+    if let Op::Put(from, over) = op {
+        return put_bytes(snapshot, from, *over, sels[0], progress);
+    }
     let mut work = Work {
         text: Text {
             source: snapshot,
@@ -1005,7 +1121,9 @@ pub fn run(
     let everything = setup.start..snapshot.len();
     // The lines that are touched, each once.
     let mut lines: Vec<Range<u64>> = Vec::new();
-    for sel in &sels {
+    // Not for bytes: a line of them can be as long as the file.
+    let needed = !matches!(op, Op::Replace { .. });
+    for sel in sels.iter().filter(|_| needed) {
         let range = work.lines_of(&sel.range())?;
         match lines.last_mut() {
             Some(last) if range.start < last.end => last.end = last.end.max(range.end),
@@ -1269,7 +1387,8 @@ pub fn run(
             } else if *selected {
                 sels.iter().map(|sel| sel.range()).collect()
             } else {
-                vec![everything]
+                let all = finder.start(setup.start)..snapshot.len();
+                vec![all]
             };
             let mut count = 0;
             for range in ranges {
@@ -1282,6 +1401,8 @@ pub fn run(
             }
             work.count = count;
         }
+        // Done above.
+        Op::Put(..) => {}
     }
     work.out.finish().map_err(told)?;
     let edits = std::mem::take(&mut work.out.done);
@@ -1599,6 +1720,54 @@ mod tests {
         };
         let refused = try_in(Encoding::Windows1252, &none, "|a").unwrap_err();
         assert!(refused.contains('日'));
+    }
+
+    #[test]
+    fn bytes_are_filled_and_read_from_files() {
+        let start: Vec<u8> = (0..100).collect();
+        let folder = crate::testing::temp_root().join("put");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("part.bin");
+        std::fs::write(&file, b"part").unwrap();
+        let setup = Setup {
+            encoding: Encoding::Utf16Le,
+            start: 0,
+            line_break: "\n",
+            tab: 4,
+            spaces: true,
+        };
+        let put = |from: Supply, over, range: Range<u64>| {
+            let source = Arc::new(Memory(start.clone()));
+            let pager = Pager::new(source, Cache::new(1 << 20), Host::silent()).unwrap();
+            let mut doc = Document::new(pager);
+            let sel = Sel {
+                anchor: range.start,
+                caret: range.end,
+                pad: 0,
+            };
+            let op = Op::Put(from, over);
+            let done = run(&doc.snapshot(), setup, &op, &[sel], &Progress::default())?;
+            let sel = done.sels[0].range();
+            doc.replace(done.edits, Kind::Alone, ((0, 0), (0, 0)));
+            Ok::<_, String>((all(&doc.snapshot()), sel))
+        };
+        let fill = |len| Supply::Fill(vec![1, 2, 3], len);
+        let (new, sel) = put(fill(5), true, 90..90).unwrap();
+        assert_eq!(
+            (new.len(), &new[89..96], sel),
+            (100, &[89, 1, 2, 3, 1, 2, 95][..], 90..95)
+        );
+        let (new, _) = put(fill(4), false, 10..12).unwrap();
+        assert_eq!((new.len(), &new[9..15]), (102, &[9, 1, 2, 3, 1, 12][..]));
+        assert!(put(fill(11), true, 90..90).is_err());
+        assert!(put(fill(MOST_FILLED + 1), false, 0..0).is_err());
+        // More than one block, and the pattern goes on where one ends.
+        let (new, _) = put(fill(9_000_001), false, 0..0).unwrap();
+        let right = |(i, byte): (usize, &u8)| usize::from(*byte) == i % 3 + 1;
+        assert!(new[..9_000_001].iter().enumerate().all(right) && new.len() == 9_000_101);
+        let (new, _) = put(Supply::File(file.clone()), false, 0..100).unwrap();
+        assert_eq!(new, b"part");
+        assert!(put(Supply::File(folder.join("none")), false, 0..0).is_err());
     }
 
     #[test]

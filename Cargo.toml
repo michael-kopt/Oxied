@@ -12,6 +12,10 @@ publish = false
 oxied-core = { path = "crates/oxied-core" }
 encoding_rs = "0.8.44"
 regex = "1.12"
+crc32fast = "1.5"
+md-5 = "0.11"
+sha1 = "0.11"
+sha2 = "0.11"
 regex-syntax = "0.8"
 windows = "0.101.0"
 # Both come with `windows`; its `implement` macro and Direct2D points name them.

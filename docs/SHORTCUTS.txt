@@ -24,7 +24,8 @@ Alt+Shift+arrows    Select a rectangle; also Alt and the mouse
 Alt+C               Column editor
 Ctrl+click          One more caret
 
-Tab, Shift+Tab      Indent, outdent lines that are selected
+Tab, Shift+Tab      Indent, outdent lines that are selected; in the hex view
+                    go to the characters or back
 Ctrl+D              Duplicate the line
 Ctrl+Shift+L        Delete the line
 Ctrl+Shift+Up, Down Move the line
@@ -46,13 +47,16 @@ F3, Shift+F3        Next match, previous one
 Ctrl+F3             Next place of the selected word; with Shift the previous
 F4                  List of results
 Ctrl+F2             Set or remove a bookmark
+Ctrl+Shift+F2       Name the bookmark or what is selected
 F2, Shift+F2        Next bookmark, previous one
+Alt+Down, Alt+Up    Next difference after comparing, previous one
 
 Ctrl+G              Go to an offset or a line
 F6                  Other side of the split view
 F7                  Text
 F8                  Hex
 F9                  Both, side by side
+F11                 Values at the caret
 Alt+Z               Wrap lines
 
 Arrows              Move the caret

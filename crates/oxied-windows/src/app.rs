@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use oxied_core::editor::{Clip, Editor, Input, Look, Question, Show, View};
 use oxied_core::encoding;
-use oxied_core::hex::Format;
+use oxied_core::hex::{Form, Format};
 use oxied_core::languages::{self, LANGUAGES};
 use oxied_core::pages::{Cache, DEFAULT_LIMIT, Host, PAGE};
 use oxied_core::recovery::{Recorder, Recovered, Store, Trouble};
@@ -67,7 +67,9 @@ use crate::chrome::{self, StatusBar, TabStrip};
 use crate::files::{self, FILES};
 use crate::palette::{self, Palette};
 use crate::panel::{Panel, WM_APP_CHOSEN};
-use crate::viewport::{self, Content, Viewport, WM_APP_CHANGED, WM_APP_FOCUSED, WM_APP_PAINTED};
+use crate::viewport::{
+    self, Content, Viewport, WM_APP_CHANGED, WM_APP_ESCAPE, WM_APP_FOCUSED, WM_APP_PAINTED,
+};
 use crate::{
     clipboard, dialog, file_dialog, goto, instance, menu_bar, message, panel, skin, timing,
 };
@@ -78,6 +80,7 @@ mod keep;
 mod menu;
 mod search;
 mod strip;
+mod tools;
 
 const CLASS: PCWSTR = w!("OxiedMain");
 /// lParam is a boxed [`Loaded`].
@@ -97,6 +100,8 @@ const WM_APP_CONVERTED: u32 = WM_APP + 10;
 const WM_APP_SAVED: u32 = WM_APP + 8;
 /// lParam is a boxed [`search::Found`].
 const WM_APP_FOUND: u32 = WM_APP + 13;
+/// lParam is a boxed [`tools::Finished`].
+const WM_APP_TOOL: u32 = WM_APP + 15;
 /// Looks whether the file was changed by another program.
 const CHECK_TIMER: usize = 1;
 /// How often, in ms.
@@ -179,6 +184,8 @@ struct Copied {
     range: Range<u64>,
     cut: bool,
     view: View,
+    /// Only as a text like this.
+    form: Option<Form>,
     bytes: std::result::Result<Vec<u8>, String>,
 }
 
@@ -283,6 +290,7 @@ struct App {
     closing: RefCell<Option<strip::Closing>>,
     /// What was entered in the column editor the last time.
     column: RefCell<Vec<(u16, dialog::Value)>>,
+    tools: tools::Tools,
 }
 
 pub fn run() -> Result<u8> {
@@ -588,7 +596,10 @@ fn describe(path: String, editor: &Editor, found: Option<OnDisk>) -> [String; 8]
     let selection = match editor.sels().len() {
         1 if count == 0 => String::new(),
         1 => format!("{} selected (0x{count:X})", text::group_digits(count)),
-        n => format!("{n} selections, {}", text::group_digits(count)),
+        n => format!(
+            "{n} selections, {} (0x{count:X})",
+            text::group_digits(count)
+        ),
     };
     let percent = |done: u64| (u128::from(done) * 100 / u128::from(len.max(1))) as u32;
     let state = match (editor.copied(), found, editor.counted()) {
@@ -686,6 +697,7 @@ impl App {
             how_selected: Cell::new((false, false)),
             split_at: Cell::new(80),
             column: RefCell::default(),
+            tools: Default::default(),
             for_files: menu::for_files(),
             closing: RefCell::default(),
         };
@@ -789,7 +801,7 @@ impl App {
             let _ = MoveWindow(self.text.0, text, strip, area.right - text, editor, true);
             let mut right = area.right;
             let mut edges = [-1; 8];
-            let widths = [0, 55, 130, 60, 140, 150, 250, 240];
+            let widths = [0, 55, 165, 60, 140, 150, 250, 240];
             for (edge, width) in edges.iter_mut().rev().zip(widths) {
                 right = (right - scale(width)).max(0);
                 *edge = right;
@@ -1084,8 +1096,9 @@ impl App {
                     let id = tabs.active().map(|tab| tab.id);
                     let found = id.and_then(|id| self.noticed.borrow().get(&id).copied());
                     let mut parts = describe(path, &editor.borrow(), found);
-                    if let Some(progress) =
-                        id.and_then(|id| self.progress(id).or(self.conversion(id)))
+                    if let Some(progress) = id
+                        .and_then(|id| self.progress(id).or(self.conversion(id)))
+                        .or_else(|| self.tool_progress())
                     {
                         parts[6] = progress;
                     } else if editor.borrow().dirty()
@@ -1109,6 +1122,8 @@ impl App {
             }
         }
         *last = parts;
+        drop(last);
+        self.refresh_tools();
     }
 
     /// Checks and enables what is in the menu for the active tab.
@@ -1189,6 +1204,9 @@ impl App {
                 (SAVE_SELECTION, one),
                 (menu::UNDO_SELECT, editor.can_undo_sel()),
             ];
+            for id in (menu::COPY_AS..menu::COPY_AS + 5).filter(|_| !one) {
+                let _ = EnableMenuItem(bar, u32::from(id), MF_BYCOMMAND | MF_GRAYED);
+            }
             for (id, _) in gray.into_iter().filter(|(_, usable)| !usable) {
                 let _ = EnableMenuItem(bar, u32::from(id), MF_BYCOMMAND | MF_GRAYED);
             }
@@ -1197,6 +1215,7 @@ impl App {
                 (LINKED, editor.linked()),
                 (OVERWRITE, editor.overwrite()),
                 (menu::LOCK, editor.locked()),
+                (menu::TYPE_CHARS, editor.in_characters()),
                 (menu::BEGIN_SELECT, editor.begun() == Some(false)),
                 (menu::BEGIN_RECT, editor.begun() == Some(true)),
             ];
@@ -1391,6 +1410,11 @@ impl App {
     }
 
     fn copy(&self, cut: bool) {
+        self.copy_as(cut, None);
+    }
+
+    /// Copies what is selected; with a form only as a text like that.
+    fn copy_as(&self, cut: bool, form: Option<Form>) {
         let Some(editor) = self.editor() else { return };
         let Some(id) = self.tabs.borrow().active().map(|tab| tab.id) else {
             return;
@@ -1399,12 +1423,18 @@ impl App {
             let editor = editor.borrow();
             (editor.selection(), editor.focus(), editor.revision())
         };
-        if editor.borrow().many() {
+        if editor.borrow().many() && form.is_none() {
             return self.copy_many(&editor, cut);
         }
         let length = range.end - range.start;
         if length == 0 || self.copying.get() {
             return;
+        }
+        if form.is_some() && length > MOST_DIGITS as u64 {
+            let most = text::length(MOST_DIGITS as u64);
+            return self.note(&format!(
+                "Not copied: more than {most} are no text to work with"
+            ));
         }
         if length > MOST_COPIED {
             let most = text::length(MOST_COPIED);
@@ -1423,6 +1453,7 @@ impl App {
             range: range.clone(),
             cut,
             view,
+            form,
             bytes,
         };
         if length <= MOST_AT_ONCE {
@@ -1478,8 +1509,21 @@ impl App {
         let editor = self.editors.borrow().get(&copied.id).cloned();
         let Some(editor) = editor else { return };
         let encoding = editor.borrow().encoding();
+        let characters = editor.borrow().in_characters();
         let result = copied.bytes.and_then(|bytes| {
+            if let Some(form) = copied.form {
+                // Pasting gives this text, and not the bytes.
+                let text = hex::write(form, copied.range.start, &bytes);
+                let set = clipboard::set_text(self.hwnd, &text);
+                set.map_err(|error| error.message())?;
+                self.remember(&Clip {
+                    text: Some(text.into()),
+                    bytes: None,
+                });
+                return Ok(());
+            }
             let (text, encoding) = match copied.view {
+                View::Hex if characters => (encoding::text(encoding, &bytes), None),
                 View::Text => (encoding::text(encoding, &bytes), Some(encoding)),
                 View::Hex if bytes.len() <= MOST_DIGITS => (hex::digits(&bytes), None),
                 View::Hex => (String::new(), None),
@@ -1552,8 +1596,16 @@ impl App {
     /// Whether a command has to wait until everything typed is in the content.
     fn wait_for_typing(&self, command: u16) -> bool {
         let typing = match command {
-            SAVE | SAVE_AS | SAVE_CLOSE | PATCH | EXPORT_CHANGES | SAVE_SELECTION | CLOSE
-            | RELOAD => self.editor().is_some_and(|e| e.borrow().typing()),
+            SAVE
+            | SAVE_AS
+            | SAVE_CLOSE
+            | PATCH
+            | EXPORT_CHANGES
+            | SAVE_SELECTION
+            | CLOSE
+            | RELOAD
+            | menu::SUMS
+            | menu::COMPARE => self.editor().is_some_and(|e| e.borrow().typing()),
             _ if convert::edits(command) => self.editor().is_some_and(|e| e.borrow().typing()),
             EXIT | CLOSE_OTHERS..=CLOSE_UNCHANGED => {
                 self.editors.borrow().values().any(|e| e.borrow().typing())
@@ -1892,7 +1944,8 @@ impl App {
                     .editor()
                     .is_some_and(|e| e.borrow().working().is_some());
                 let converts = self.converting.borrow().is_some();
-                if copies || works || converts || !self.work.borrow().is_empty() {
+                let tool = self.tool_progress().is_some();
+                if copies || works || converts || tool || !self.work.borrow().is_empty() {
                     self.refresh_status();
                 }
                 self.note_session();
@@ -1923,6 +1976,16 @@ impl App {
             }
             WM_APP_WAKE => {
                 self.on_wake();
+                Some(LRESULT(0))
+            }
+            WM_APP_ESCAPE => {
+                let stopped = self.stop_tool() || self.stop_finding();
+                Some(LRESULT(isize::from(stopped)))
+            }
+            WM_APP_TOOL => {
+                // SAFETY: only the threads of `tools` post this, with a box.
+                let finished = unsafe { Box::from_raw(lparam.0 as *mut tools::Finished) };
+                self.on_tool(*finished);
                 Some(LRESULT(0))
             }
             WM_APP_FOCUSED => {

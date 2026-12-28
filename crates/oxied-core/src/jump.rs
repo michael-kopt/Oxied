@@ -47,7 +47,8 @@ pub fn parse(typed: &str, caret: u64, len: u64) -> Result<Jump, String> {
     }
 }
 
-fn number(text: &str) -> Result<u64, String> {
+/// `1234`, `0x4D2` or `4D2h`.
+pub fn number(text: &str) -> Result<u64, String> {
     let (digits, radix) = if let Some(hex) = text.strip_prefix("0x") {
         (hex, 16)
     } else if let Some(hex) = text.strip_suffix('h') {

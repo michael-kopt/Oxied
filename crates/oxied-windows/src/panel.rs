@@ -1,5 +1,5 @@
 //! A window with a list that stays beside the editor: search results,
-//! characters, and what was copied. Its rows are asked for one by one, so
+//! characters, what was copied, values, checksums and so on. Its rows are asked for one by one, so
 //! there can be many.
 
 use std::cell::{Cell, RefCell};
@@ -15,13 +15,14 @@ use windows::Win32::UI::Controls::{
     NMLVFINDITEMW, NMLVKEYDOWN, WC_LISTVIEWW,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_ESCAPE};
+use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_DELETE, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GWLP_USERDATA, GetClientRect, GetParent, GetWindowLongPtrW,
-    GetWindowRect, IDC_ARROW, LoadCursorW, MoveWindow, PostMessageW, RegisterClassExW, SW_HIDE,
-    SW_SHOWNA, SendMessageW, SetWindowLongPtrW, SetWindowTextW, ShowWindow, WINDOW_STYLE, WM_APP,
-    WM_CLOSE, WM_NCDESTROY, WM_NOTIFY, WM_SETFOCUS, WM_SIZE, WNDCLASSEXW, WS_CAPTION, WS_CHILD,
-    WS_EX_TOOLWINDOW, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
+    GetWindowRect, IDC_ARROW, IsWindowVisible, LoadCursorW, MoveWindow, PostMessageW,
+    RegisterClassExW, SW_HIDE, SW_SHOWNA, SendMessageW, SetWindowLongPtrW, SetWindowTextW,
+    ShowWindow, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_NCDESTROY, WM_NOTIFY, WM_SETFOCUS, WM_SIZE,
+    WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_EX_TOOLWINDOW, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    WS_VISIBLE,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, Result, w};
 
@@ -37,7 +38,14 @@ pub enum Which {
     Results,
     Characters,
     History,
+    Values,
+    Sums,
+    Differences,
+    Marks,
 }
+
+/// Added to the number of the panel when Del was pressed on a row.
+pub const DELETED: usize = 0x100;
 
 /// Rows that are there, or made when they are asked for.
 pub enum Rows {
@@ -47,6 +55,7 @@ pub enum Rows {
 
 struct State {
     which: Which,
+    columns: usize,
     list: Cell<HWND>,
     rows: RefCell<Rows>,
     /// The text that the list shows, until it asks for the next one.
@@ -90,6 +99,7 @@ impl Panel {
     ) -> Result<Self> {
         let state = State {
             which,
+            columns: columns.len(),
             list: Cell::new(HWND::default()),
             rows: RefCell::new(Rows::Some(Vec::new())),
             text: RefCell::default(),
@@ -185,10 +195,7 @@ impl Panel {
             let _ = GetClientRect(self.0, &mut area);
             let _ = MoveWindow(self.list(), 0, 0, area.right, area.bottom, true);
         }
-        let last = match state(self.0).map(|state| state.which) {
-            Some(Which::History) => 0,
-            _ => 2,
-        };
+        let last = state(self.0).map_or(0, |state| state.columns.saturating_sub(1));
         // Up to the edge.
         self.send(LVM_SETCOLUMNWIDTH, last, -2);
     }
@@ -211,6 +218,29 @@ impl Panel {
         if count > 0 {
             self.choose(0);
         }
+    }
+
+    /// Shows other values in the same rows, and leaves the choice alone.
+    pub fn update(self, rows: Vec<Vec<String>>) {
+        let Some(state) = state(self.0) else { return };
+        let count = rows.len();
+        let before = match &*state.rows.borrow() {
+            Rows::Some(rows) => rows.len(),
+            Rows::Made(count, _) => *count,
+        };
+        if before == 0 {
+            return self.set(Rows::Some(rows));
+        }
+        state.rows.replace(Rows::Some(rows));
+        if before != count {
+            self.send(LVM_SETITEMCOUNT, count, LVSICF_NOSCROLL as isize);
+        }
+        self.send(LVM_REDRAWITEMS, 0, count as isize);
+    }
+
+    pub fn visible(self) -> bool {
+        // SAFETY: asks about our own live window.
+        unsafe { IsWindowVisible(self.0).as_bool() }
     }
 
     /// Adds rows at the end.
@@ -332,6 +362,13 @@ impl State {
                     let key = (*(lparam.0 as *const NMLVKEYDOWN)).wVKey;
                     if key == VK_ESCAPE.0 {
                         Panel(hwnd).hide();
+                    }
+                    if key == VK_DELETE.0
+                        && let (Some(row), Ok(owner)) = (Panel(hwnd).chosen(), GetParent(hwnd))
+                    {
+                        let which = WPARAM(self.which as usize | DELETED);
+                        let row = LPARAM(row as isize);
+                        let _ = PostMessageW(Some(owner), WM_APP_CHOSEN, which, row);
                     }
                 }
                 _ => {}

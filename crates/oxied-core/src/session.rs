@@ -3,7 +3,9 @@
 
 use std::path::PathBuf;
 
-use crate::editor::{Look, Show, View};
+use std::sync::Arc;
+
+use crate::editor::{Look, Mark, Show, View};
 use crate::encoding::Encoding;
 use crate::hex::Format;
 use crate::languages::LANGUAGES;
@@ -82,8 +84,18 @@ impl Session {
             let locked = u8::from(look.locked);
             out.push_str(&format!("locked={locked}\nlanguage={language}\n"));
             if !look.marks.is_empty() {
-                let marks: Vec<String> = look.marks.iter().map(u64::to_string).collect();
-                out.push_str(&format!("marks={}\n", marks.join(" ")));
+                // Those that were only set are many, and take one line.
+                let (named, plain): (Vec<_>, Vec<_>) = look
+                    .marks
+                    .iter()
+                    .partition(|mark| mark.len > 0 || !mark.name.is_empty());
+                let plain: Vec<String> = plain.iter().map(|mark| mark.at.to_string()).collect();
+                if !plain.is_empty() {
+                    out.push_str(&format!("marks={}\n", plain.join(" ")));
+                }
+                for Mark { at, len, name } in named {
+                    out.push_str(&format!("named={at} {len} {name}\n"));
+                }
             }
         }
         out
@@ -92,7 +104,8 @@ impl Session {
     /// Takes what it understands.
     pub fn read(text: &str) -> Self {
         let mut session = Self::default();
-        for block in text.split("[tab]\n").enumerate() {
+        // Only a line of its own: names and paths can end like that, too.
+        for block in text.split("\n[tab]\n").enumerate() {
             let (number, lines) = block;
             let find = |key: &str| {
                 let mut lines = lines.lines().filter_map(|line| line.split_once('='));
@@ -117,14 +130,14 @@ impl Session {
                 untitled,
                 path,
                 pinned: find("pinned") == Some("1"),
-                look: look(&find),
+                look: look(&find, lines),
             });
         }
         session
     }
 }
 
-fn look<'a>(find: &impl Fn(&str) -> Option<&'a str>) -> Option<Look> {
+fn look<'a>(find: &impl Fn(&str) -> Option<&'a str>, lines: &str) -> Option<Look> {
     fn pair<T: std::str::FromStr>(text: &str) -> Option<[T; 2]> {
         let (a, b) = text.split_once(' ')?;
         Some([a.parse().ok()?, b.parse().ok()?])
@@ -170,8 +183,24 @@ fn look<'a>(find: &impl Fn(&str) -> Option<&'a str>) -> Option<Look> {
             .unwrap_or(0),
         marks: {
             let marks = find("marks").unwrap_or_default().split(' ');
-            let mut marks: Vec<u64> = marks.filter_map(|at| at.parse().ok()).collect();
-            marks.sort_unstable();
+            let plain = marks.filter_map(|at| {
+                Some(Mark {
+                    at: at.parse().ok()?,
+                    len: 0,
+                    name: Arc::from(""),
+                })
+            });
+            let named = lines.lines().filter_map(|line| {
+                let mut parts = line.strip_prefix("named=")?.splitn(3, ' ');
+                Some(Mark {
+                    at: parts.next()?.parse().ok()?,
+                    len: parts.next()?.parse().ok()?,
+                    name: parts.next()?.into(),
+                })
+            });
+            let mut marks: Vec<Mark> = plain.chain(named).take(10_000).collect();
+            marks.sort_by_key(|mark| (mark.at, mark.len));
+            marks.dedup_by_key(|mark| (mark.at, mark.len));
             marks
         },
     })
@@ -198,7 +227,13 @@ mod tests {
             overwrite: [true, false],
             locked: true,
             language: 3,
-            marks: vec![4, 1 << 40],
+            marks: [(4, 0, ""), (4, 9, "a = b [tab]"), (1 << 40, 0, "x")]
+                .map(|(at, len, name)| Mark {
+                    at,
+                    len,
+                    name: name.into(),
+                })
+                .to_vec(),
         };
         let tab = |key, untitled, path: &str, look| Entry {
             key,

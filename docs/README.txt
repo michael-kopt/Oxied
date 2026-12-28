@@ -29,6 +29,9 @@ replace a byte and the length stays. Press Insert for insert mode (INS), in
 which bytes can be put in and taken out. The text view starts in insert mode.
 Ctrl+Z takes back edits of both views, in the order they were made.
 
+Tab or a click goes to the characters on the right of the hex view. What you
+type there is written in the encoding of the tab. Tab goes back.
+
 Before the first edit, a file of up to 64 MB is copied to a private file in
 %LOCALAPPDATA%\Oxied, which is gone when the changes are. A larger file is
 not copied; instead other programs cannot write to it while it is open
@@ -81,7 +84,30 @@ ${name} in the replacement is a part of the match. A match can be up to 64 KB
 long. If an expression could match more, the program says so, and a place with
 a longer match stops the search with a message.
 
-Ctrl+F2 sets a bookmark, F2 goes to the next one.
+"Bytes in hex" finds bytes, such as 48 8B ?? 00, where each ? is any digit. In
+quotes is text: "abc" stands for its bytes in UTF-8, LE"abc" and BE"abc" for
+those in UTF-16. While bytes are overwritten, only as many can replace them.
+
+Ctrl+F2 sets a bookmark, F2 goes to the next one. Ctrl+Shift+F2 gives it a
+name, or names the bytes that are selected. Search > List of Bookmarks and
+Ranges shows them all.
+
+BYTES
+
+F11 shows the bytes at the caret as numbers and characters, in both byte
+orders. Offsets are always places in the file, not addresses in memory.
+
+Edit > Copy Bytes in a Form copies them as hex, as an array for source text,
+as a dump or as Base64. Pasting into the digits of the hex view takes such hex
+and dumps back.
+
+The Tools menu fills with a pattern, puts in a whole file, and compares two
+contents offset by offset: a byte that was put in makes all after it differ.
+Alt+Down and Alt+Up go through the differences, in both tabs. The first 100,000
+are listed and the rest counted. Checksums are CRC-32, MD5, SHA-1 and SHA-256,
+of the selection or of everything. What is not saved counts, too. One of these
+runs at a time, and Esc stops it. File > Save Selection As writes a part of a
+file to another one.
 
 ENCODINGS AND LINE ENDINGS
 

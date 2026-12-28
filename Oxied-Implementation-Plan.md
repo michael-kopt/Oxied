@@ -311,7 +311,7 @@ Use the [Notepad++ Edit menu](docs/reference/notepad-plus-plus-edit-menu.png) as
 | Read-only | Lock a tab against edits without changing the file, and show it in the status bar |
 | Character Panel / Clipboard History | Show characters and code values. Keep a bounded, session-only history of copies made in Oxied, with clear and disable controls |
 
-**Menu bar.** File, Edit, Text, Selection, Search, View, Encoding, Language, Settings, Window and Help. The Edit menu of Notepad++ is three menus here: Edit has undo, the clipboard, inserting and Read-Only; Text has the changes to lines, letters, comments and blanks; Selection has rectangles, several selections and On Selection. Language only selects highlighting. Leave out Tools, Macro, Run and Plugins from the reference, in line with the scope boundary.
+**Menu bar.** File, Edit, Text, Selection, Search, View, Encoding, Language, Settings, Window and Help. The Edit menu of Notepad++ is three menus here: Edit has undo, the clipboard, inserting and Read-Only; Text has the changes to lines, letters, comments and blanks; Selection has rectangles, several selections and On Selection. Language only selects highlighting. Since M6 there is also Tools, for bytes: values, filling, inserting files, comparing and checksums. Leave out the entries of the reference's Tools, Macro, Run and Plugins from the reference, in line with the scope boundary.
 
 - [x] Add find next/previous, find all, wrap, match case, whole word, escaped sequences, regular expressions, replace, replace all, go to line and bookmarks. Support selection, current document and open tabs.
   *(Done: `find.rs` and `app/search.rs`, one dialog for all of it. F3 in the dialog works, too.)*
@@ -346,12 +346,25 @@ The suites `tabs` and `look` test this; `look` also takes a picture of each wind
 
 ### M6 — Complete the hex workflow
 
-- [ ] Support typed hex pairs, character-gutter editing, formatted hex copy/paste, raw byte import/export, fill patterns, bookmark labels and named ranges. Show offset and selection length in decimal and hex.
-- [ ] Search byte sequences with wildcards, such as `48 8B ?? 00`, and encoded text. Support forward, backward, selection-only and cancellable find-all searches.
-- [ ] Interpret the cursor bytes as signed and unsigned 8/16/32/64-bit integers, 32/64-bit floats and encoded characters. Allow little- and big-endian interpretation without modifying bytes. Show incomplete values at EOF.
-- [ ] Compare two files by byte offset, navigate differing ranges and stream a selected range to disk. Add progress and cancellation for checksums and hashes. Label file offsets separately from memory addresses.
+- [x] Support typed hex pairs, character-gutter editing, formatted hex copy/paste, raw byte import/export, fill patterns, bookmark labels and named ranges. Show offset and selection length in decimal and hex.
+  *(Done. Tab or a click goes to the characters. Bytes are copied as hex, array, dump or Base64, and hex and dumps are read back, also those of `hexdump -C`. Import and export are Tools > Insert File and File > Save Selection As. A fill makes at most 64 GiB. Names are kept in the session, not in the file, and move with edits.)*
+- [x] Search byte sequences with wildcards, such as `48 8B ?? 00`, and encoded text. Support forward, backward, selection-only and cancellable find-all searches.
+  *(Done: a fourth mode of the search dialog. `?` is any digit, and `"text"`, `LE"text"` and `BE"text"` are bytes in UTF-8 and UTF-16. In overwrite mode, only as many bytes can replace a match.)*
+- [x] Interpret the cursor bytes as signed and unsigned 8/16/32/64-bit integers, 32/64-bit floats and encoded characters. Allow little- and big-endian interpretation without modifying bytes. Show incomplete values at EOF.
+  *(Done: `inspect.rs`, and a panel with F11.)*
+- [x] Compare two files by byte offset, navigate differing ranges and stream a selected range to disk. Add progress and cancellation for checksums and hashes. Label file offsets separately from memory addresses.
+  *(Done: `compare.rs`, `sums.rs` and `app/tools.rs`. Tabs are compared with their unsaved changes. It goes by offset only, so everything after an inserted byte differs. The first 100,000 ranges are listed and the rest counted. Oxied shows no memory addresses; places are called file offsets.)*
 
 **Exit check.** With a 2 TiB fixture, search across a page boundary, inspect a known value in both byte orders, export a range and patch four bytes near EOF. Trace actual file writes to verify the patch path avoids a full rewrite. Verify neighboring bytes and the recovery journal.
+
+**State of the exit check.** Done in the virtual machine on 28 December 2026 by the suite `hex`, with a sparse file of 2 TiB.
+
+- **Search and values.** A pattern with open places is found over the edge of a page at 1 TiB, forward and backward. The value at the end of the file is right in both byte orders.
+- **Export.** Two million bytes around that edge are written out and compared.
+- **Patch.** Changing four bytes near the end made the process write 1,034 bytes in all, by the counters of Windows, with the journal and the session. The neighbors and the length stayed.
+- **Journal.** The program was ended between two places of a patch. It asks at the next start, puts the old bytes back and keeps the edit in the tab.
+
+All 18 suites pass in the virtual machine, 537 checks, with 163 unit tests and the package.
 
 ### M7 — Polish and release on Windows
 

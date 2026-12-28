@@ -84,6 +84,20 @@ pub const TAB_SPACES: u16 = 553;
 pub const KEEP_HISTORY: u16 = 554;
 pub const EDIT_SETTINGS: u16 = 555;
 
+/// Followed by one for each form.
+pub const COPY_AS: u16 = 560;
+pub const INSERT_FILE: u16 = 566;
+pub const FILL: u16 = 567;
+pub const TYPE_CHARS: u16 = 568;
+pub const VALUES: u16 = 570;
+pub const SUMS: u16 = 571;
+pub const COMPARE: u16 = 572;
+pub const NEXT_DIFFERENCE: u16 = 573;
+pub const PREVIOUS_DIFFERENCE: u16 = 574;
+pub const DIFFERENCES: u16 = 575;
+pub const NAME_MARK: u16 = 576;
+pub const MARK_LIST: u16 = 577;
+
 /// The name of a command in `ox.ini`, and its usual keys.
 const KEYS: &[(u16, &str, &str)] = &[
     (NEW, "new", "Ctrl+N"),
@@ -175,6 +189,8 @@ const KEYS: &[(u16, &str, &str)] = &[
     (RESULTS, "search_results", "F4"),
     (GO_TO, "go_to", "Ctrl+G"),
     (MARK, "bookmark", "Ctrl+F2"),
+    (NAME_MARK, "name_bookmark", "Ctrl+Shift+F2"),
+    (MARK_LIST, "bookmark_list", ""),
     (MARK_NEXT, "next_bookmark", "F2"),
     (MARK_PREVIOUS, "previous_bookmark", "Shift+F2"),
     (TEXT_VIEW, "text_view", "F7"),
@@ -182,6 +198,16 @@ const KEYS: &[(u16, &str, &str)] = &[
     (SPLIT_VIEW, "split_view", "F9"),
     (OTHER_VIEW, "other_side", "F6"),
     (WRAP, "wrap_lines", "Alt+Z"),
+    (COPY_AS, "copy_hex", ""),
+    (COPY_AS + 2, "copy_array", ""),
+    (COPY_AS + 3, "copy_dump", ""),
+    (VALUES, "values", "F11"),
+    (FILL, "fill_bytes", ""),
+    (INSERT_FILE, "insert_file", ""),
+    (COMPARE, "compare", ""),
+    (NEXT_DIFFERENCE, "next_difference", "Alt+Down"),
+    (PREVIOUS_DIFFERENCE, "previous_difference", "Alt+Up"),
+    (SUMS, "checksums", ""),
 ];
 
 const PREFIX: &str = "key.";
@@ -293,6 +319,16 @@ const EDIT: &[Entry] = &[
     Line,
     Do(CUT, "Cu&t"),
     Do(COPY, "&Copy"),
+    Sub(
+        "Copy Bytes in a &Form",
+        &[
+            Do(COPY_AS, "&Hex with Spaces"),
+            Do(COPY_AS + 1, "Hex &without Spaces"),
+            Do(COPY_AS + 2, "&Array for Source Text"),
+            Do(COPY_AS + 3, "Hex &Dump"),
+            Do(COPY_AS + 4, "&Base64"),
+        ],
+    ),
     Do(PASTE, "&Paste"),
     Sub(
         "Paste &Special",
@@ -466,6 +502,24 @@ const SEARCH: &[Entry] = &[
     Do(MARK_NEXT, "Ne&xt Bookmark"),
     Do(MARK_PREVIOUS, "Previous Boo&kmark"),
     Do(MARKS_CLEAR, "&Clear All Bookmarks"),
+    Do(NAME_MARK, "N&ame Bookmark or Selection…"),
+    Do(MARK_LIST, "List of Bookmarks an&d Ranges"),
+];
+
+/// What is for bytes rather than for text.
+const TOOLS: &[Entry] = &[
+    Do(VALUES, "&Values at the Caret"),
+    Do(TYPE_CHARS, "Type &Characters in the Hex View\tTab"),
+    Line,
+    Do(FILL, "&Fill with Bytes…"),
+    Do(INSERT_FILE, "&Insert File…"),
+    Line,
+    Do(COMPARE, "Compare &with…"),
+    Do(NEXT_DIFFERENCE, "&Next Difference"),
+    Do(PREVIOUS_DIFFERENCE, "&Previous Difference"),
+    Do(DIFFERENCES, "&List of Differences"),
+    Line,
+    Do(SUMS, "Check&sums"),
 ];
 
 const CLOSE_MANY: Entry = Sub(
@@ -544,6 +598,7 @@ const BAR: &[(&str, &[Entry])] = &[
             Entry::Numbers(GROUP, "Bytes per &Group", &Format::GROUPS),
         ],
     ),
+    ("T&ools", TOOLS),
     ("E&ncoding", &[Entry::Encodings]),
     ("&Language", &[Entry::Languages]),
     (
@@ -585,10 +640,18 @@ fn ids(entries: &[Entry], out: &mut Vec<u16>) {
 /// What these menus do needs a file.
 pub fn for_files() -> Vec<u16> {
     let mut all = Vec::new();
-    for menu in [EDIT, TEXT, SELECTION, SEARCH] {
+    for menu in [EDIT, TEXT, SELECTION, SEARCH, TOOLS] {
         ids(menu, &mut all);
     }
-    all.retain(|id| ![HISTORY, CLEAR_HISTORY, CHARACTERS, COLUMN_MODE, RESULTS].contains(id));
+    let always = [
+        HISTORY,
+        CLEAR_HISTORY,
+        CHARACTERS,
+        COLUMN_MODE,
+        RESULTS,
+        DIFFERENCES,
+    ];
+    all.retain(|id| !always.contains(id));
     all
 }
 

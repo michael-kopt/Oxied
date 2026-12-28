@@ -10,6 +10,7 @@ use std::sync::atomic::Ordering;
 use regex::bytes::{Captures, Regex, RegexBuilder};
 
 use crate::encoding::{Encoding, decode, encode};
+use crate::hex;
 use crate::rows::Layout;
 use crate::source::{Progress, Source};
 
@@ -27,6 +28,8 @@ pub enum Mode {
     /// `\n`, `\t`, `\\`, `\x41` and `\u{1F600}` stand for characters.
     Escapes,
     Regex,
+    /// Bytes as [`crate::hex::pattern`] reads them, wherever they are.
+    Bytes,
 }
 
 /// What the user looks for.
@@ -49,6 +52,8 @@ pub struct Finder {
     regex: Regex,
     query: Query,
     bounded: bool,
+    /// How many bytes a match has, when bytes are looked for.
+    raw: Option<usize>,
 }
 
 impl std::fmt::Debug for Finder {
@@ -123,6 +128,8 @@ struct Part {
     base: u64,
     /// The end in the file.
     end: u64,
+    /// Bytes as they are, not characters.
+    raw: bool,
 }
 
 impl Part {
@@ -146,6 +153,9 @@ impl Part {
     }
 
     fn next_char(&self, at: usize) -> usize {
+        if self.raw {
+            return at + 1;
+        }
         let more = self.bytes[(at + 1).min(self.bytes.len())..].iter();
         at + 1 + more.take_while(|&&b| b & 0xC0 == 0x80).count()
     }
@@ -196,16 +206,28 @@ impl<'a> Text<'a> {
     }
 
     /// The start of the character that has this offset.
-    fn align(&self, offset: u64) -> io::Result<u64> {
+    fn align(&self, raw: bool, offset: u64) -> io::Result<u64> {
+        if raw {
+            return Ok(offset);
+        }
         let layout = Layout::plain(self.encoding, self.start);
         Ok(layout
             .character(&Direct(self.source), offset)
             .unwrap_or(offset))
     }
 
-    fn part(&self, start: u64, end: u64) -> io::Result<Part> {
+    fn part(&self, bytes: bool, start: u64, end: u64) -> io::Result<Part> {
         let mut raw = self.read(start..end)?;
         let end = start + raw.len() as u64;
+        if bytes {
+            return Ok(Part {
+                base: start,
+                end,
+                bytes: raw,
+                map: None,
+                raw: true,
+            });
+        }
         let at_end = end == self.source.len();
         if self.encoding == Encoding::Utf8 {
             if !at_end {
@@ -222,6 +244,7 @@ impl<'a> Text<'a> {
                 end: start + raw.len() as u64,
                 bytes: raw,
                 map: None,
+                raw: false,
             });
         }
         if self.encoding.unit() == 1 && raw.is_ascii() {
@@ -230,6 +253,7 @@ impl<'a> Text<'a> {
                 end,
                 bytes: raw,
                 map: None,
+                raw: false,
             });
         }
         let (mut bytes, mut map) = (Vec::with_capacity(raw.len()), Vec::new());
@@ -249,6 +273,7 @@ impl<'a> Text<'a> {
             map: Some(map),
             base: start,
             end: start + at as u64,
+            raw: false,
         })
     }
 }
@@ -280,10 +305,13 @@ impl Finder {
         if query.text.is_empty() {
             return Err("There is nothing to look for".into());
         }
+        if query.mode == Mode::Bytes {
+            return Self::of_bytes(query);
+        }
         let pattern = match query.mode {
             Mode::Plain => regex::escape(&query.text),
             Mode::Escapes => regex::escape(&unescape(&query.text)?),
-            Mode::Regex => query.text.clone(),
+            Mode::Regex | Mode::Bytes => query.text.clone(),
         };
         let regex = RegexBuilder::new(&pattern)
             .case_insensitive(!query.case)
@@ -304,7 +332,57 @@ impl Finder {
             regex,
             query: query.clone(),
             bounded,
+            raw: None,
         })
+    }
+
+    fn of_bytes(query: &Query) -> Result<Self, String> {
+        let wants = hex::pattern(&query.text)?;
+        if wants.iter().all(|want| want.mask == 0) {
+            return Err("At least one digit has to be known".into());
+        }
+        if wants.len() > LONGEST / 4 {
+            return Err("This is too long to look for".into());
+        }
+        let mut pattern = String::with_capacity(wants.len() * 4);
+        for want in &wants {
+            let value = want.value;
+            match want.mask {
+                0 => pattern.push('.'),
+                0xF0 => pattern += &format!("[\\x{value:02X}-\\x{:02X}]", value | 15),
+                0x0F => {
+                    let all = (0..16).map(|high| format!("\\x{:02X}", high << 4 | value));
+                    pattern += &format!("[{}]", all.collect::<String>());
+                }
+                _ => pattern += &format!("\\x{value:02X}"),
+            }
+        }
+        let regex = RegexBuilder::new(&pattern)
+            .unicode(false)
+            .dot_matches_new_line(true)
+            .size_limit(256 * 1024 * 1024)
+            .build()
+            .map_err(|_| "This is too long to look for")?;
+        Ok(Self {
+            regex,
+            query: Query {
+                word: false,
+                ..query.clone()
+            },
+            bounded: false,
+            raw: Some(wants.len()),
+        })
+    }
+
+    /// How many bytes a match has, when bytes are looked for and not text.
+    pub fn raw(&self) -> Option<usize> {
+        self.raw
+    }
+
+    /// Where a search starts in a file whose text starts here: bytes are
+    /// looked for in the byte-order mark, too.
+    pub fn start(&self, text: u64) -> u64 {
+        if self.raw.is_some() { 0 } else { text }
     }
 
     pub fn query(&self) -> &Query {
@@ -330,15 +408,16 @@ impl Finder {
         range: Range<u64>,
         mut found: impl FnMut(&Part, Range<usize>) -> io::Result<bool>,
     ) -> io::Result<()> {
-        let len = text.source.len();
+        let (len, raw) = (text.source.len(), self.raw.is_some());
+        let first = self.start(text.start);
         let limit = range.end.min(len);
-        let mut from = range.start.max(text.start);
+        let mut from = range.start.max(first);
         // An empty match right after another one is none.
         let mut last = None;
         loop {
-            let base = text.align(from.saturating_sub(BEFORE).max(text.start))?;
+            let base = text.align(raw, from.saturating_sub(BEFORE).max(first))?;
             let most = limit.saturating_add(BEFORE).min(len);
-            let part = text.part(base, (from + PART as u64).min(most))?;
+            let part = text.part(raw, base, (from + PART as u64).min(most))?;
             let whole = part.end >= most || part.end <= from;
             let sure = if whole {
                 part.end
@@ -390,7 +469,7 @@ impl Finder {
             }
             // What comes next must not be before the end of the last match.
             from = next
-                .unwrap_or(text.align(sure)?)
+                .unwrap_or(text.align(raw, sure)?)
                 .max(last.unwrap_or(0))
                 .max(from + 1);
         }
@@ -412,7 +491,7 @@ impl Finder {
         let mut size = PART as u64;
         while high > range.start {
             let low = high.saturating_sub(size).max(range.start);
-            let low = text.align(low)?.max(range.start);
+            let low = text.align(self.raw.is_some(), low)?.max(range.start);
             let mut result = None;
             // Matches may reach into the part that was looked at before.
             self.walk(text, low..range.end, |part, hit| {
@@ -454,6 +533,10 @@ impl Finder {
         self.walk(text, range, |part, hit| {
             let place = part.offset(hit.start)..part.offset(hit.end);
             let new = match with {
+                Template::Bytes(new) => {
+                    found(place, new.clone())?;
+                    return Ok(true);
+                }
                 Template::Plain(new) => new.clone(),
                 Template::Groups(new) => {
                     let all = self.regex.captures_at(&part.bytes, hit.start);
@@ -482,6 +565,7 @@ impl Finder {
             Mode::Plain => Template::Plain(with.into()),
             Mode::Escapes => Template::Plain(unescape(with)?),
             Mode::Regex => Template::Groups(unescape(with)?),
+            Mode::Bytes => Template::Bytes(hex::exact(with)?),
         })
     }
 }
@@ -490,8 +574,9 @@ impl Finder {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hit {
     pub range: Range<u64>,
+    /// 0 when bytes were looked for; their offset says more.
     pub line: u64,
-    /// The line, or what is near the match when it is long.
+    /// The line, or what is near the match when it is long; or bytes.
     pub text: String,
 }
 
@@ -557,9 +642,15 @@ impl Finder {
                 return Ok(found(None));
             }
             let range = part.offset(hit.start)..part.offset(hit.end);
+            if self.raw.is_some() {
+                let bytes = text.read(range.start..range.start.saturating_add(16))?;
+                let text = format!("{:<47}  {}", hex::digits(&bytes), hex::characters(&bytes));
+                let line = 0;
+                return Ok(found(Some(Hit { range, line, text })));
+            }
             lines.reach(range.start)?;
             let low = range.start.saturating_sub(AROUND).max(lines.start);
-            let low = text.align(low)?.max(lines.start);
+            let low = text.align(false, low)?.max(lines.start);
             let end = range.start.saturating_add(2 * AROUND);
             let shown = crate::encoding::text(text.encoding, &text.read(low..end)?);
             // A CR alone ends a line, too.
@@ -579,6 +670,7 @@ pub enum Template {
     Plain(String),
     /// `$1` and `${name}` are parts of the match.
     Groups(String),
+    Bytes(Vec<u8>),
 }
 
 impl std::fmt::Debug for Template {
@@ -588,6 +680,7 @@ impl std::fmt::Debug for Template {
 }
 
 #[cfg(test)]
+#[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
     use crate::source::Memory;
@@ -702,6 +795,37 @@ mod tests {
             all,
             [some(1, "x"), some(2, "ax"), some(5, "x"), None, None, None]
         );
+    }
+
+    #[test]
+    fn bytes_are_found_wherever_they_are() {
+        // In no encoding do characters or their halves matter.
+        for encoding in [Encoding::Utf8, Encoding::Utf16Le, Encoding::ShiftJis] {
+            for extra in 0..6 {
+                let mut bytes = vec![0x81; PART - 3 + extra];
+                bytes.extend([0x48, 0x8B, 0x0A, 0x00, 0x48, 0x8B, 0xFF, 0x00]);
+                let at = (PART - 3 + extra) as u64;
+                let found = |text| all(encoding, &bytes, &query(text, Mode::Bytes));
+                assert_eq!(found("48 8B ?? 00"), [at..at + 4, at + 4..at + 8]);
+                assert_eq!(found("4? ?B 0A"), [at..at + 3]);
+                assert_eq!(found("?A 00 \"H\""), [at + 2..at + 5]);
+            }
+        }
+        // Also in the byte-order mark; and none overlaps another one.
+        let found = all(
+            Encoding::Utf8,
+            b"\xEF\xBB\xBFaaaaa",
+            &query("EF", Mode::Bytes),
+        );
+        assert_eq!(found, [0..1]);
+        let found = all(Encoding::Utf8, b"aaaaa", &query("61 61", Mode::Bytes));
+        assert_eq!(found, [0..2, 2..4]);
+        for wrong in ["??", "4", " "] {
+            assert!(Finder::new(&query(wrong, Mode::Bytes)).is_err(), "{wrong}");
+        }
+        let finder = Finder::new(&query("61", Mode::Bytes)).unwrap();
+        assert!(finder.template("4?").is_err());
+        assert!(finder.template("").unwrap() == Template::Bytes(Vec::new()));
     }
 
     #[test]

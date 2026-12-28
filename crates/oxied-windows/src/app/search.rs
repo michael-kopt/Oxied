@@ -5,7 +5,7 @@ use std::sync::mpsc;
 
 use oxied_core::document::Snapshot;
 use oxied_core::editor::Job;
-use oxied_core::find::{Finder, Hit, Mode, Query, Text};
+use oxied_core::find::{Finder, Hit, Mode, Query, Template, Text};
 use oxied_core::ops::{Op, Setup as Reading};
 use oxied_core::source::Progress;
 use windows::Win32::UI::WindowsAndMessaging::{IDCANCEL, IDOK, IsWindow};
@@ -29,6 +29,10 @@ const COUNT: u16 = 111;
 const FIND_ALL: u16 = 112;
 const REPLACE_ONE: u16 = 113;
 const REPLACE_ALL: u16 = 114;
+const BYTES: u16 = 115;
+
+const HOW_BYTES: &str = "48 8B ?? 00, where ? is any digit. A \"text\" stands for its bytes in \
+                         UTF-8, LE\"text\" and BE\"text\" for those in UTF-16.";
 
 /// Results that are listed; more are only counted.
 const MOST_LISTED: usize = 100_000;
@@ -97,6 +101,19 @@ fn plural(count: u64, one: &str, many: &str) -> String {
     format!("{} {word}", text::group_digits(count))
 }
 
+/// What is selected, as something to look for: bytes in the hex view.
+fn selected(editor: &Editor) -> Option<(String, Mode)> {
+    const MOST: u64 = 64;
+    if editor.focus() == View::Text || editor.in_characters() {
+        return Some((editor.selected_text()?, Mode::Plain));
+    }
+    let range = editor.selection();
+    if range.is_empty() || range.end - range.start > MOST {
+        return None;
+    }
+    Some((hex::digits(&editor.selected().ok()?), Mode::Bytes))
+}
+
 fn limits(finder: &Finder) -> &'static str {
     if finder.bounded() {
         ". Matches longer than 64 KB are not found"
@@ -123,13 +140,12 @@ impl App {
         let (chosen, range) = {
             let mut editor = editor.borrow_mut();
             editor.set_scope(None);
-            (editor.selected_text(), editor.selection())
+            (selected(&editor), editor.selection())
         };
-        if let Some(chosen) = chosen.filter(|_| !inside) {
+        if let Some((text, mode)) = chosen.filter(|_| !inside) {
             let mut query = self.search.query.borrow_mut();
             // It is looked for as it is.
-            query.text = chosen;
-            query.mode = Mode::Plain;
+            (query.text, query.mode) = (text, mode);
         }
         let scope = if inside && !range.is_empty() {
             Scope::Selection
@@ -158,6 +174,7 @@ impl App {
                         "&Escapes (\\n, \\t)",
                     ),
                     control(Kind::Radio, REGEX, [86, 69, 72, 10], "Re&gular expression"),
+                    control(Kind::Radio, BYTES, [86, 81, 72, 10], "Bytes in he&x"),
                     control(
                         Kind::FirstRadio,
                         SELECTION,
@@ -171,7 +188,7 @@ impl App {
                         "In this &document",
                     ),
                     control(Kind::Radio, TABS, [170, 69, 76, 10], "In all open ta&bs"),
-                    control(Kind::Label, MESSAGE, [8, 88, 236, 28], ""),
+                    control(Kind::Label, MESSAGE, [8, 97, 236, 28], ""),
                     control(Kind::Default, IDOK.0 as u16, [252, 7, 66, 14], "Find &Next"),
                     control(Kind::Button, BEFORE, [252, 23, 66, 14], "Find &Previous"),
                     control(Kind::Button, FIND_ALL, [252, 39, 66, 14], "&List All"),
@@ -186,7 +203,7 @@ impl App {
                     control(Kind::Button, IDCANCEL.0 as u16, [252, 103, 66, 14], "Close"),
                 ];
                 let title = "Find and Replace";
-                match dialog::open(self.hwnd, title, [326, 124], &controls) {
+                match dialog::open(self.hwnd, title, [326, 130], &controls) {
                     Ok(dialog) => dialog,
                     Err(error) => return self.say(&error.message()),
                 }
@@ -198,12 +215,13 @@ impl App {
         dialog::set_text(dialog, WITH, &self.search.with.borrow());
         dialog::check(dialog, CASE, query.case);
         dialog::check(dialog, WORD, query.word);
-        let mode = [PLAIN, ESCAPES, REGEX][query.mode as usize];
+        let mode = [PLAIN, ESCAPES, REGEX, BYTES][query.mode as usize];
         let area = [SELECTION, DOCUMENT, TABS][scope as usize];
-        for id in [PLAIN, ESCAPES, REGEX, SELECTION, DOCUMENT, TABS] {
+        for id in [PLAIN, ESCAPES, REGEX, BYTES, SELECTION, DOCUMENT, TABS] {
             dialog::check(dialog, id, id == mode || id == area);
         }
-        dialog::set_text(dialog, MESSAGE, "");
+        let how = if mode == BYTES { HOW_BYTES } else { "" };
+        dialog::set_text(dialog, MESSAGE, how);
         dialog::focus(
             dialog,
             if replace && !query.text.is_empty() {
@@ -216,7 +234,9 @@ impl App {
 
     /// Takes what the dialog has.
     fn read_dialog(&self, dialog: HWND) {
-        let mode = if dialog::checked(dialog, REGEX) {
+        let mode = if dialog::checked(dialog, BYTES) {
+            Mode::Bytes
+        } else if dialog::checked(dialog, REGEX) {
             Mode::Regex
         } else if dialog::checked(dialog, ESCAPES) {
             Mode::Escapes
@@ -274,6 +294,10 @@ impl App {
             FIND_ALL => self.find_all(true),
             REPLACE_ONE => self.replace_one(),
             REPLACE_ALL => self.replace_all(),
+            PLAIN | ESCAPES | REGEX | BYTES => {
+                let how = if id == BYTES { HOW_BYTES } else { "" };
+                dialog::set_text(dialog, MESSAGE, how);
+            }
             // The next search takes what is selected then.
             SELECTION | DOCUMENT | TABS => {
                 if let Some(editor) = self.editor() {
@@ -354,14 +378,15 @@ impl App {
             if editor.selection().is_empty() {
                 editor.select_word();
             }
-            editor.selected_text()
+            selected(&editor)
         };
-        let Some(text) = word else {
+        let Some((text, mode)) = word else {
             return self.tell_search("Select a part of one line first");
         };
         editor.borrow_mut().set_scope(None);
         let query = Query {
             text,
+            mode,
             ..Default::default()
         };
         self.search.query.replace(query);
@@ -400,6 +425,20 @@ impl App {
         }
     }
 
+    /// Stops the search that fills the list. `false` when there is none.
+    pub(super) fn stop_finding(&self) -> bool {
+        let some = self.search.progress.borrow().is_some();
+        if some {
+            self.stop_search();
+            self.search_flow.take();
+            if let Some(panel) = self.search.results.get() {
+                panel.set_title("Search Results: stopped, not complete");
+            }
+            self.tell_search("Stopped; the list is not complete");
+        }
+        some
+    }
+
     fn stop_search(&self) {
         if let Some(progress) = self.search.progress.take() {
             progress.cancel.store(true, Ordering::Relaxed);
@@ -432,7 +471,7 @@ impl App {
                 let editor = editors.get(id)?.borrow();
                 let tab = tabs.all().iter().find(|tab| tab.id == *id)?;
                 let reading = editor.setup();
-                let all = reading.start..editor.len();
+                let all = finder.start(reading.start)..editor.len();
                 Some(Place {
                     id: *id,
                     name: tab.title(),
@@ -546,7 +585,10 @@ impl App {
             let several = places.len() > 1;
             let rows = found.hits.iter().map(|(index, hit)| {
                 let (_, name, _) = &places[*index];
-                let line = text::group_digits(hit.line);
+                let line = match hit.line {
+                    0 => format!("0x{:X}", hit.range.start),
+                    line => text::group_digits(line),
+                };
                 let name = if several { name.clone() } else { String::new() };
                 vec![name, line, hit.text.replace('\t', "    ")]
             });
@@ -606,7 +648,7 @@ impl App {
 
     fn results(&self) -> Option<Panel> {
         if self.search.results.get().is_none() {
-            let columns = [("Tab", 120), ("Line", 70), ("Text", 400)];
+            let columns = [("Tab", 120), ("Line or Offset", 110), ("Text", 400)];
             let panel = self.panel(Which::Results, "Search Results", (640, 260), &columns);
             self.search.results.set(panel);
         }
@@ -650,6 +692,26 @@ impl App {
         self.on_changed();
     }
 
+    fn replacement(
+        &self,
+        finder: &Finder,
+        editor: &Rc<RefCell<Editor>>,
+    ) -> std::result::Result<Template, String> {
+        let with = finder.template(&self.search.with.borrow())?;
+        let editor = editor.borrow();
+        let fixed = editor.focus() == View::Hex && editor.overwrite();
+        if let (Some(len), Template::Bytes(new)) = (finder.raw(), &with)
+            && fixed
+            && new.len() != len
+        {
+            return Err(format!(
+                "{len} bytes would become {}. Press Insert in the file first to change its length",
+                new.len()
+            ));
+        }
+        Ok(with)
+    }
+
     /// Replaces the match that is selected, and goes to the next one.
     fn replace_one(&self) {
         let Some(editor) = self.editor() else { return };
@@ -657,7 +719,7 @@ impl App {
         if !self.limit(&editor) {
             return;
         }
-        let with = match finder.template(&self.search.with.borrow()) {
+        let with = match self.replacement(&finder, &editor) {
             Ok(with) => with,
             Err(why) => return self.tell_search(&why),
         };
@@ -681,7 +743,7 @@ impl App {
         if !self.search.replacing.borrow().is_empty() || !self.limit(&editor) {
             return;
         }
-        let with = match finder.template(&self.search.with.borrow()) {
+        let with = match self.replacement(&finder, &editor) {
             Ok(with) => with,
             Err(why) => return self.tell_search(&why),
         };

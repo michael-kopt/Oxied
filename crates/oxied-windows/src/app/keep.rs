@@ -738,14 +738,7 @@ impl App {
         if self.tabs.borrow().find(&target).is_some() {
             return self.say("This file is open in a tab. Choose another name.");
         }
-        self.export(target, move |target| {
-            let progress = Progress::default();
-            let done = save::export(&snapshot, range, target, &FILES, &progress);
-            done.map_err(|failure| match failure {
-                Failure::Failed(why) => why,
-                other => format!("{other:?}"),
-            })
-        });
+        self.export_range(snapshot, range, target);
     }
 
     pub(super) fn export_changes(&self) {
@@ -853,8 +846,13 @@ impl App {
             return false;
         }
         let Some(recorder) = &self.recorder else {
-            return self.may_lose(true);
+            let ready = self.may_lose(true);
+            if ready {
+                self.end_tool();
+            }
+            return ready;
         };
+        self.end_tool();
         self.note_session();
         match recorder.flush() {
             Ok(()) => true,

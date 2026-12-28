@@ -21,6 +21,16 @@ pub enum Job {
 }
 
 impl Job {
+    /// Where the search starts in a file whose text starts here.
+    fn start(&self, text: u64) -> u64 {
+        match self {
+            Job::Find { finder, .. } | Job::Every(finder) | Job::Add { finder, .. } => {
+                finder.start(text)
+            }
+            Job::Op(..) => text,
+        }
+    }
+
     fn edits(&self) -> bool {
         matches!(self, Job::Op(..))
     }
@@ -68,7 +78,7 @@ impl Order {
         let all = self
             .scope
             .clone()
-            .unwrap_or(self.setup.start..self.snapshot.len());
+            .unwrap_or(self.job.start(self.setup.start)..self.snapshot.len());
         let main = self.sels[self.sels.len() - 1].range();
         match &self.job {
             Job::Op(op, _) => {
@@ -226,7 +236,7 @@ impl Editor {
         self.scope.clone()
     }
 
-    /// What is marked in the text view wherever it is on screen.
+    /// What is marked in both views wherever it is on screen.
     pub fn set_marked(&mut self, finder: Option<Arc<Finder>>) {
         self.marked = finder;
     }
@@ -416,8 +426,11 @@ impl Editor {
             return Vec::new();
         };
         // A match may start a little before the first row.
-        let low = from.saturating_sub(1024).max(self.start);
-        let low = self.layout().character(&self.doc, low).unwrap_or(from);
+        let low = from.saturating_sub(1024).max(finder.start(self.start));
+        let low = match finder.raw() {
+            Some(_) => low,
+            None => self.layout().character(&self.doc, low).unwrap_or(from),
+        };
         let to = to.min(from + MOST_READ).min(self.len());
         let high = (to + 1024).min(self.len());
         let Ok(bytes) = self.doc.read(low, high.saturating_sub(low) as usize) else {

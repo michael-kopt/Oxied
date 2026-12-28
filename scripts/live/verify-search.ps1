@@ -48,7 +48,7 @@ try {
     BoxKeys $box '%a'; Answer 'y'; Check 'Yes replaces with the groups' (Has "1-one`r`n22-Two`r`none two`r`nstone") (Line)
     Chord $Ctrl 0x5A; Check 'in one step' ((WaitFor { (Title) -notmatch '^\*' }) -and (Has $before)) (Line)
     BoxKeys $box '{ESC}'; Chord $Ctrl $HomeKey; Chord @() $Down; Chord @() $Down; Chord $Shift $End; Menu 'Selection/On Selection/Search in Selection…'; [void](WaitFor { (Box 'Find and Replace') -ne 0 })
-    Look 'one' '%t%y1%a'; Check 'a selection limits it' ((Asked) -and (Question) -match 'Replace 1 match ') "'$(Question)'"; Answer 'y'
+    Look 'one' '%t%y1%a'; Check 'a selection limits it' ((Asked) -and (WaitFor { (Question) -match 'Replace 1 match ' })) "'$(Question)'"; Answer 'y'
     Check 'and only that is replaced' (Has "one 1`r`nTwo 22`r`n1 two`r`nstone") (Line); Chord $Ctrl 0x5A
     Look 'one' '%b%a'; Check 'all tabs are searched' ((Asked) -and (Question) -match 'Replace 4 matches in 2 tabs') "'$(Question)'"; Answer 'y'
     Check 'and replaced' ((Has "1 1`r`nTwo 22`r`n1 two`r`nst1") -and (WaitFor { "$(TabNames)" -match '\*other.txt' })) "$(TabNames) $(Line)"
