@@ -433,10 +433,7 @@ impl App {
         let instance = unsafe { GetModuleHandleW(None).ok()? }.into();
         let panel = Panel::create(self.hwnd, instance, which, title, size, columns);
         match panel {
-            Ok(panel) => {
-                panel.set_palette(self.palette.get());
-                Some(panel)
-            }
+            Ok(panel) => Some(panel),
             Err(error) => {
                 self.say(&error.message());
                 None

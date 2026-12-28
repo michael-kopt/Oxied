@@ -8,12 +8,11 @@ use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM}
 use windows::Win32::UI::Controls::{
     LIST_VIEW_ITEM_STATE_FLAGS, LVCF_TEXT, LVCF_WIDTH, LVCOLUMNW, LVFI_STRING, LVIF_TEXT,
     LVIS_FOCUSED, LVIS_SELECTED, LVITEMW, LVM_ENSUREVISIBLE, LVM_GETNEXTITEM, LVM_INSERTCOLUMNW,
-    LVM_REDRAWITEMS, LVM_SETBKCOLOR, LVM_SETCOLUMNWIDTH, LVM_SETEXTENDEDLISTVIEWSTYLE,
-    LVM_SETITEMCOUNT, LVM_SETITEMSTATE, LVM_SETTEXTBKCOLOR, LVM_SETTEXTCOLOR, LVN_GETDISPINFOW,
-    LVN_ITEMACTIVATE, LVN_KEYDOWN, LVN_ODFINDITEMW, LVNI_FOCUSED, LVS_EX_DOUBLEBUFFER,
-    LVS_EX_FULLROWSELECT, LVS_NOCOLUMNHEADER, LVS_OWNERDATA, LVS_REPORT, LVS_SHOWSELALWAYS,
-    LVS_SINGLESEL, LVSICF_NOSCROLL, NMHDR, NMLVDISPINFOW, NMLVFINDITEMW, NMLVKEYDOWN,
-    SetWindowTheme, WC_LISTVIEWW,
+    LVM_REDRAWITEMS, LVM_SETCOLUMNWIDTH, LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETITEMCOUNT,
+    LVM_SETITEMSTATE, LVN_GETDISPINFOW, LVN_ITEMACTIVATE, LVN_KEYDOWN, LVN_ODFINDITEMW,
+    LVNI_FOCUSED, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_NOCOLUMNHEADER, LVS_OWNERDATA,
+    LVS_REPORT, LVS_SHOWSELALWAYS, LVS_SINGLESEL, LVSICF_NOSCROLL, NMHDR, NMLVDISPINFOW,
+    NMLVFINDITEMW, NMLVKEYDOWN, WC_LISTVIEWW,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_ESCAPE};
@@ -26,7 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, Result, w};
 
-use crate::palette::{self, Palette};
+use crate::skin;
 
 /// Sent to the main window: wParam names the panel, lParam is the row that
 /// was chosen.
@@ -155,6 +154,7 @@ impl Panel {
             }
             let panel = Self(hwnd);
             panel.fit();
+            skin::dress(hwnd);
             Ok(panel)
         }
     }
@@ -191,20 +191,6 @@ impl Panel {
         };
         // Up to the edge.
         self.send(LVM_SETCOLUMNWIDTH, last, -2);
-    }
-
-    pub fn set_palette(self, palette: Palette) {
-        palette::frame(self.0, palette.is_dark());
-        let theme = if palette.is_dark() {
-            w!("DarkMode_Explorer")
-        } else {
-            w!("Explorer")
-        };
-        // SAFETY: a live control of this thread.
-        let _ = unsafe { SetWindowTheme(self.list(), theme, None) };
-        self.send(LVM_SETBKCOLOR, 0, palette.ground.0 as isize);
-        self.send(LVM_SETTEXTBKCOLOR, 0, palette.ground.0 as isize);
-        self.send(LVM_SETTEXTCOLOR, 0, palette.text.0 as isize);
     }
 
     pub fn set_title(self, title: &str) {

@@ -43,18 +43,26 @@ pub struct Tab {
     pub key: u64,
     /// The number of a tab that has no file yet, else 0.
     pub untitled: u32,
+    /// Its file. Without one, the name that the user gave the tab, if any.
     pub path: PathBuf,
+    /// Pinned tabs are before the others.
+    pub pinned: bool,
     pub state: State,
 }
 
 impl Tab {
     /// The file name, or the whole path where there is none.
     pub fn title(&self) -> String {
-        if self.untitled > 0 {
+        let name = self.path.file_name().unwrap_or(self.path.as_os_str());
+        if self.untitled > 0 && name.is_empty() {
             return format!("new {}", self.untitled);
         }
-        let name = self.path.file_name().unwrap_or(self.path.as_os_str());
         name.to_string_lossy().into_owned()
+    }
+
+    /// The file, if the tab has one.
+    pub fn file(&self) -> Option<&Path> {
+        (self.untitled == 0).then_some(self.path.as_path())
     }
 
     /// The whole path, or the name of a tab without a file.
@@ -124,10 +132,53 @@ impl Tabs {
             key,
             untitled,
             path,
+            pinned: false,
             state: State::Loading,
         });
         self.active = self.tabs.len() - 1;
         id
+    }
+
+    /// How many are pinned; these are the first ones.
+    fn pinned(&self) -> usize {
+        self.tabs.iter().take_while(|tab| tab.pinned).count()
+    }
+
+    /// Moves a tab to where another one is, as far as it may go: pinned tabs
+    /// stay before the others. The active tab stays active. `false` when
+    /// nothing moved.
+    pub fn move_tab(&mut self, from: usize, to: usize) -> bool {
+        let (count, pinned) = (self.tabs.len(), self.pinned());
+        if from >= count {
+            return false;
+        }
+        let to = if self.tabs[from].pinned {
+            to.min(pinned - 1)
+        } else {
+            to.clamp(pinned, count - 1)
+        };
+        self.shift(from, to);
+        from != to
+    }
+
+    fn shift(&mut self, from: usize, to: usize) {
+        let active = self.active().map(|tab| tab.id);
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        let place = self.tabs.iter().position(|tab| Some(tab.id) == active);
+        self.active = place.unwrap_or(self.active);
+    }
+
+    /// Pins a tab after those that are, or puts it before the others again.
+    pub fn pin(&mut self, id: TabId, on: bool) {
+        let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
+            return;
+        };
+        if self.tabs[index].pinned != on {
+            let to = self.pinned() - usize::from(!on);
+            self.tabs[index].pinned = on;
+            self.shift(index, to);
+        }
     }
 
     /// Adds a tab without a file, with the first number that is free.
@@ -139,7 +190,17 @@ impl Tabs {
 
     /// Adds a tab as it was before a restart.
     pub fn restore(&mut self, entry: &Entry) -> TabId {
-        self.add(entry.key, entry.untitled, entry.path.clone())
+        let id = self.add(entry.key, entry.untitled, entry.path.clone());
+        self.pin(id, entry.pinned);
+        id
+    }
+
+    /// Gives a tab without a file another name.
+    pub fn call(&mut self, id: TabId, name: &str) {
+        let mut tabs = self.tabs.iter_mut();
+        if let Some(tab) = tabs.find(|tab| tab.id == id && tab.untitled > 0) {
+            tab.path = PathBuf::from(name);
+        }
     }
 
     /// The content of the tab is in this file now.
@@ -203,6 +264,20 @@ impl Tabs {
         self.active = self.active.min(self.tabs.len().saturating_sub(1));
         Some(closed)
     }
+}
+
+/// Whether a file can have this name, and why not.
+pub fn check_name(name: &str) -> Result<(), &'static str> {
+    if name.is_empty() {
+        return Err("A name is needed");
+    }
+    if name.contains(|c: char| c.is_control() || r#"\/:*?"<>|"#.contains(c)) {
+        return Err(r#"These are not possible: \ / : * ? " < > |"#);
+    }
+    if name.ends_with(['.', ' ']) {
+        return Err("A dot or space cannot be the last character");
+    }
+    Ok(())
 }
 
 /// Whether two absolute paths are spelled alike. Two names of one file, such
@@ -300,6 +375,58 @@ mod tests {
         tabs.close_active();
         assert!(tabs.active().is_none() && tabs.close_active().is_none());
         tabs.step(false);
+    }
+
+    #[test]
+    fn tabs_move_and_the_active_one_stays_active() {
+        let mut tabs = Tabs::default();
+        let ids: Vec<TabId> = ["a", "b", "c", "d"]
+            .iter()
+            .map(|name| tabs.open(Path::new(name)).unwrap())
+            .collect();
+        tabs.activate(1);
+        assert!(tabs.move_tab(1, 3));
+        assert_eq!(
+            (names(&tabs).concat(), tabs.active_index()),
+            ("acdb".into(), Some(3))
+        );
+        assert!(tabs.move_tab(0, 1) && !tabs.move_tab(2, 2) && !tabs.move_tab(9, 0));
+        assert_eq!(
+            (names(&tabs).concat(), tabs.active_index()),
+            ("cadb".into(), Some(3))
+        );
+        // Pinned ones come first, and neither kind goes among the other.
+        tabs.pin(ids[1], true);
+        tabs.pin(ids[3], true);
+        assert_eq!(
+            (names(&tabs).concat(), tabs.active_index()),
+            ("bdca".into(), Some(0))
+        );
+        assert!(tabs.move_tab(0, 3) && tabs.move_tab(3, 0));
+        assert_eq!(names(&tabs).concat(), "dbac");
+        tabs.pin(ids[3], false);
+        assert_eq!(names(&tabs).concat(), "bdac");
+        assert_eq!(tabs.active().unwrap().id, ids[1]);
+    }
+
+    #[test]
+    fn a_tab_without_a_file_can_have_a_name() {
+        let mut tabs = Tabs::default();
+        let id = tabs.add_untitled();
+        tabs.call(id, "ideas");
+        assert_eq!(names(&tabs), ["ideas"]);
+        assert!(tabs.get(id).unwrap().file().is_none());
+        assert!(tabs.find(Path::new("ideas")).is_none());
+        tabs.add_untitled();
+        assert_eq!(names(&tabs), ["ideas", "new 2"]);
+    }
+
+    #[test]
+    fn names_that_no_file_can_have_are_refused() {
+        assert!(check_name("a b.txt").is_ok() && check_name(".gitignore").is_ok());
+        for name in ["", "a/b", r"a\b", "a:b", "a?", "a.", "a ", "a\nb"] {
+            assert!(check_name(name).is_err(), "{name}");
+        }
     }
 
     #[test]

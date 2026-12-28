@@ -58,6 +58,9 @@ pub trait Source: Send + Sync {
         work();
     }
 
+    /// The file has another name from now on, and is still the same.
+    fn moved(&self, _: &Path) {}
+
     /// Whether the file is another one now. This can take long.
     fn on_disk(&self) -> OnDisk {
         OnDisk::Same
@@ -172,8 +175,8 @@ pub type Identify = fn(&File) -> Option<FileId>;
 pub struct FileSource {
     /// Not open only while the file is patched.
     file: RwLock<Option<File>>,
-    /// The file that the user opened.
-    path: PathBuf,
+    /// The file that the user opened. Those made from this source share it.
+    path: Arc<RwLock<PathBuf>>,
     evidence: Evidence,
     identify: Identify,
     safety: Safety,
@@ -212,7 +215,7 @@ impl FileSource {
         Ok(Self {
             evidence: Evidence::of(&file, identify)?,
             file: RwLock::new(Some(file)),
-            path: path.to_path_buf(),
+            path: Arc::new(RwLock::new(path.to_path_buf())),
             identify,
             safety: Safety::Shared,
             copy: None,
@@ -245,6 +248,11 @@ impl FileSource {
 
     pub fn evidence(&self) -> Evidence {
         self.evidence
+    }
+
+    fn path(&self) -> PathBuf {
+        let path = self.path.read().unwrap_or_else(PoisonError::into_inner);
+        path.clone()
     }
 
     fn with_file<T>(&self, work: impl FnOnce(&File) -> io::Result<T>) -> io::Result<T> {
@@ -333,7 +341,7 @@ impl FileSource {
             const READ_AND_DELETE: u32 = 1 | 4;
             options.share_mode(READ_AND_DELETE);
         }
-        options.open(&self.path)
+        options.open(self.path())
     }
 }
 
@@ -399,7 +407,7 @@ impl Source for FileSource {
     }
 
     fn on_disk(&self) -> OnDisk {
-        let found = File::open(&self.path).and_then(|file| Evidence::of(&file, self.identify));
+        let found = File::open(self.path()).and_then(|file| Evidence::of(&file, self.identify));
         match found {
             Ok(now) if now.fits(&self.evidence) => OnDisk::Same,
             Ok(_) => OnDisk::Changed,
@@ -409,9 +417,14 @@ impl Source for FileSource {
         }
     }
 
+    fn moved(&self, path: &Path) {
+        let mut own = self.path.write().unwrap_or_else(PoisonError::into_inner);
+        *own = path.to_path_buf();
+    }
+
     fn origin(&self) -> Option<Origin> {
         Some(Origin {
-            path: self.path.clone(),
+            path: self.path(),
             evidence: self.evidence,
             copy: self.copy.clone(),
         })

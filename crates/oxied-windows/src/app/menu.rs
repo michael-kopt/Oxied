@@ -90,7 +90,16 @@ const KEYS: &[(u16, &str, &str)] = &[
     (OPEN, "open", "Ctrl+O"),
     (SAVE, "save", "Ctrl+S"),
     (SAVE_AS, "save_as", "Ctrl+Shift+S"),
+    (RENAME, "rename", ""),
     (CLOSE, "close_tab", "Ctrl+W"),
+    (CLOSE_OTHERS, "close_other_tabs", ""),
+    (CLOSE_UNPINNED, "close_unpinned_tabs", ""),
+    (CLOSE_LEFT, "close_tabs_left", ""),
+    (CLOSE_RIGHT, "close_tabs_right", ""),
+    (CLOSE_UNCHANGED, "close_unchanged_tabs", ""),
+    (PIN, "pin_tab", ""),
+    (MOVE_LEFT, "move_tab_left", "Ctrl+Shift+PgUp"),
+    (MOVE_RIGHT, "move_tab_right", "Ctrl+Shift+PgDn"),
     (RELOAD, "reload", "Ctrl+R"),
     (NEXT, "next_tab", "Ctrl+Tab"),
     (PREVIOUS, "previous_tab", "Ctrl+Shift+Tab"),
@@ -213,6 +222,8 @@ fn parse(keys: &str) -> Option<ACCEL> {
         ("ENTER", ..) if !plain => VK_RETURN.0,
         ("SPACE", ..) if !plain => VK_SPACE.0,
         ("TAB", ..) if flags.contains(FCONTROL) => VK_TAB.0,
+        ("PGUP", ..) if !plain => VK_PRIOR.0,
+        ("PGDN", ..) if !plain => VK_NEXT.0,
         ("UP", ..) if !plain => VK_UP.0,
         ("DOWN", ..) if !plain => VK_DOWN.0,
         ("LEFT", ..) if !plain => VK_LEFT.0,
@@ -283,10 +294,17 @@ const EDIT: &[Entry] = &[
     Do(CUT, "Cu&t"),
     Do(COPY, "&Copy"),
     Do(PASTE, "&Paste"),
+    Sub(
+        "Paste &Special",
+        &[
+            Do(PASTE_TEXT, "Plain &Text"),
+            Do(PASTE_COLUMN, "As a &Column"),
+            Do(PASTE_HEX, "Bytes Written as &Hex"),
+            Do(PASTE_BASE64, "Bytes Written as &Base64"),
+        ],
+    ),
     Do(DELETE, "&Delete"),
     Do(SELECT_ALL, "Select &All"),
-    Do(BEGIN_SELECT, "Begin/End &Select"),
-    Do(BEGIN_RECT, "Begin/End Select in Column &Mode"),
     Line,
     Sub(
         "&Insert",
@@ -308,6 +326,15 @@ const EDIT: &[Entry] = &[
             Do(COPY_PATHS, "All File Pa&ths"),
         ],
     ),
+    Do(HISTORY, "Clipboard &History"),
+    Do(CLEAR_HISTORY, "Cl&ear Clipboard History"),
+    Line,
+    Do(LOCK, "Read-On&ly"),
+    Do(OVERWRITE, "&Overwrite"),
+];
+
+/// The changes to whole lines, letters and blanks.
+const TEXT: &[Entry] = &[
     Sub(
         "I&ndent",
         &[
@@ -366,7 +393,6 @@ const EDIT: &[Entry] = &[
             Do(BLOCK_REMOVE, "Block U&ncomment"),
         ],
     ),
-    Do(COMPLETE, "&Word Completion"),
     Sub(
         "&Blank Operations",
         &[
@@ -380,25 +406,14 @@ const EDIT: &[Entry] = &[
             Do(TO_TABS_LEADING, "Space to TAB (Lea&ding)"),
         ],
     ),
-    Sub(
-        "Paste Spec&ial",
-        &[
-            Do(PASTE_TEXT, "Plain &Text"),
-            Do(PASTE_COLUMN, "As a &Column"),
-            Do(PASTE_HEX, "Bytes Written as &Hex"),
-            Do(PASTE_BASE64, "Bytes Written as &Base64"),
-        ],
-    ),
-    Sub(
-        "On Selectio&n",
-        &[
-            Do(OPEN_SELECTED, "&Open File"),
-            Do(OPEN_FOLDER, "Open Containing &Folder in Explorer"),
-            Do(OPEN_LINK, "Open &Link"),
-            Line,
-            Do(FIND_INSIDE, "&Search in Selection…"),
-        ],
-    ),
+    Line,
+    Do(COMPLETE, "&Word Completion"),
+    Do(CHARACTERS, "Character &Panel"),
+];
+
+const SELECTION: &[Entry] = &[
+    Do(BEGIN_SELECT, "Begin/End &Select"),
+    Do(BEGIN_RECT, "Begin/End Select in Column &Mode"),
     Line,
     Sub(
         "Multi-s&elect All",
@@ -418,17 +433,71 @@ const EDIT: &[Entry] = &[
             Do(SELECT_NEXT + 3, "Match Case && Whole Wor&d"),
         ],
     ),
-    Do(UNDO_SELECT, "Undo the Latest Added Multi-Select"),
+    Do(UNDO_SELECT, "&Undo the Latest Added Multi-Select"),
     Do(SKIP_SELECT, "S&kip Current && Go to Next Multi-select"),
     Line,
-    Do(COLUMN_MODE, "Column Mode…"),
+    Do(COLUMN_MODE, "&Column Mode…"),
     Do(COLUMN_EDITOR, "Column E&ditor…"),
-    Do(CHARACTERS, "Character Panel"),
-    Do(HISTORY, "Clipboard &History"),
-    Do(CLEAR_HISTORY, "Clear Clipboard History"),
     Line,
-    Do(LOCK, "Read-Onl&y"),
-    Do(OVERWRITE, "Overwrite"),
+    Sub(
+        "On Selectio&n",
+        &[
+            Do(OPEN_SELECTED, "&Open File"),
+            Do(OPEN_FOLDER, "Open Containing &Folder in Explorer"),
+            Do(OPEN_LINK, "Open &Link"),
+            Line,
+            Do(FIND_INSIDE, "&Search in Selection…"),
+        ],
+    ),
+];
+
+const SEARCH: &[Entry] = &[
+    Do(FIND, "&Find…"),
+    Do(REPLACE, "&Replace…"),
+    Do(FIND_NEXT, "Find &Next"),
+    Do(FIND_PREVIOUS, "Find &Previous"),
+    Do(FIND_SELECTED, "&Select and Find Next"),
+    Do(FIND_SELECTED_BACK, "Select and Find Pre&vious"),
+    Do(RESULTS, "Search Resu&lts Window"),
+    Line,
+    Do(GO_TO, "&Go to…"),
+    Line,
+    Do(MARK, "Toggle &Bookmark"),
+    Do(MARK_NEXT, "Ne&xt Bookmark"),
+    Do(MARK_PREVIOUS, "Previous Boo&kmark"),
+    Do(MARKS_CLEAR, "&Clear All Bookmarks"),
+];
+
+const CLOSE_MANY: Entry = Sub(
+    "Close M&ultiple Tabs",
+    &[
+        Do(CLOSE_OTHERS, "Close All But &This"),
+        Do(CLOSE_UNPINNED, "Close All But &Pinned"),
+        Do(CLOSE_LEFT, "Close All to the &Left"),
+        Do(CLOSE_RIGHT, "Close All to the &Right"),
+        Do(CLOSE_UNCHANGED, "Close All &Unchanged"),
+    ],
+);
+
+/// For the tab under the mouse. All of these are in the menu bar, too.
+const TAB: &[Entry] = &[
+    Do(CLOSE, "&Close"),
+    CLOSE_MANY,
+    Do(PIN, "&Pin Tab"),
+    Line,
+    Do(SAVE, "&Save"),
+    Do(SAVE_AS, "Save &As…"),
+    Do(RENAME, "Re&name…"),
+    Do(RELOAD, "&Reload"),
+    Line,
+    Sub(
+        "Cop&y to Clipboard",
+        &[
+            Do(COPY_PATH, "Copy Full File &Path"),
+            Do(COPY_NAME, "Copy &Filename"),
+            Do(COPY_FOLDER, "Copy Current &Directory Path"),
+        ],
+    ),
 ];
 
 const BAR: &[(&str, &[Entry])] = &[
@@ -442,6 +511,7 @@ const BAR: &[(&str, &[Entry])] = &[
             Line,
             Do(SAVE, "&Save"),
             Do(SAVE_AS, "Save &As…"),
+            Do(RENAME, "Rena&me…"),
             Do(SAVE_SELECTION, "Save Se&lection As…"),
             Do(PATCH, "&Write Changes in Place…"),
             Do(EXPORT_CHANGES, "&Export Changes…"),
@@ -451,29 +521,14 @@ const BAR: &[(&str, &[Entry])] = &[
             Do(RECOVERY, "Kept &Data…"),
             Line,
             Do(CLOSE, "&Close Tab"),
+            CLOSE_MANY,
             Do(EXIT, "E&xit\tAlt+F4"),
         ],
     ),
     ("&Edit", EDIT),
-    (
-        "&Search",
-        &[
-            Do(FIND, "&Find…"),
-            Do(REPLACE, "&Replace…"),
-            Do(FIND_NEXT, "Find &Next"),
-            Do(FIND_PREVIOUS, "Find &Previous"),
-            Do(FIND_SELECTED, "&Select and Find Next"),
-            Do(FIND_SELECTED_BACK, "Select and Find Pre&vious"),
-            Do(RESULTS, "Search Resu&lts Window"),
-            Line,
-            Do(GO_TO, "&Go to…"),
-            Line,
-            Do(MARK, "Toggle &Bookmark"),
-            Do(MARK_NEXT, "Ne&xt Bookmark"),
-            Do(MARK_PREVIOUS, "Previous Boo&kmark"),
-            Do(MARKS_CLEAR, "&Clear All Bookmarks"),
-        ],
-    ),
+    ("Te&xt", TEXT),
+    ("Select&ion", SELECTION),
+    ("&Search", SEARCH),
     (
         "&View",
         &[
@@ -482,7 +537,7 @@ const BAR: &[(&str, &[Entry])] = &[
             Do(SPLIT_VIEW, "&Split"),
             Line,
             Do(OTHER_VIEW, "&Other Side"),
-            Do(LINKED, "Scroll Both Sides T&ogether"),
+            Do(LINKED, "Scroll Both Sides Togeth&er"),
             Line,
             Do(WRAP, "&Wrap Lines"),
             Entry::Numbers(ROW, "&Bytes per Row", &Format::ROWS),
@@ -504,7 +559,14 @@ const BAR: &[(&str, &[Entry])] = &[
     ),
     (
         "&Window",
-        &[Do(NEXT, "&Next Tab"), Do(PREVIOUS, "&Previous Tab")],
+        &[
+            Do(NEXT, "&Next Tab"),
+            Do(PREVIOUS, "&Previous Tab"),
+            Line,
+            Do(MOVE_LEFT, "Move Tab to the &Left"),
+            Do(MOVE_RIGHT, "Move Tab to the &Right"),
+            Do(PIN, "P&in Tab"),
+        ],
     ),
     ("&Help", &[Do(ABOUT, "&About Oxied")]),
 ];
@@ -520,11 +582,12 @@ fn ids(entries: &[Entry], out: &mut Vec<u16>) {
     }
 }
 
-/// Commands of the Edit and Search menus: they need a file.
+/// What these menus do needs a file.
 pub fn for_files() -> Vec<u16> {
     let mut all = Vec::new();
-    ids(EDIT, &mut all);
-    ids(BAR[2].1, &mut all);
+    for menu in [EDIT, TEXT, SELECTION, SEARCH] {
+        ids(menu, &mut all);
+    }
     all.retain(|id| ![HISTORY, CLEAR_HISTORY, CHARACTERS, COLUMN_MODE, RESULTS].contains(id));
     all
 }
@@ -576,6 +639,25 @@ fn fill(menu: HMENU, entries: &[Entry], settings: &Settings) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The menu of a tab. The entries are as those of the bar are now.
+pub fn for_tab(bar: HMENU, settings: &Settings) -> Result<HMENU> {
+    let mut all = Vec::new();
+    ids(TAB, &mut all);
+    // SAFETY: live menus of this thread.
+    unsafe {
+        let menu = CreatePopupMenu()?;
+        fill(menu, TAB, settings)?;
+        for id in all.into_iter().map(u32::from) {
+            let state = GetMenuState(bar, id, MF_BYCOMMAND);
+            if state != u32::MAX {
+                let _ = EnableMenuItem(menu, id, MF_BYCOMMAND | MENU_ITEM_FLAGS(state) & MF_GRAYED);
+                CheckMenuItem(menu, id, state & MF_CHECKED.0);
+            }
+        }
+        Ok(menu)
+    }
 }
 
 pub fn bar(settings: &Settings) -> Result<HMENU> {
@@ -639,5 +721,39 @@ mod tests {
             .map(|w| w[0])
             .collect();
         assert_eq!(twice, [CHARACTERS]);
+        // What a tab offers can be reached without a mouse.
+        let mut tab = Vec::new();
+        ids(TAB, &mut tab);
+        assert!(tab.iter().all(|id| all.contains(id)));
+    }
+
+    /// Letters under which the entries of a menu are found.
+    fn letters(entries: &[Entry], name: &str) {
+        let mut seen = Vec::new();
+        for entry in entries {
+            let (Do(_, label) | Sub(label, _)) = entry else {
+                continue;
+            };
+            if let Sub(name, entries) = entry {
+                letters(entries, name);
+            }
+            let label = label.replace("&&", "");
+            let Some((_, rest)) = label.split_once('&') else {
+                continue;
+            };
+            let letter = rest.chars().next().unwrap().to_ascii_lowercase();
+            assert!(!seen.contains(&letter), "{letter} is twice in {name}");
+            seen.push(letter);
+        }
+    }
+
+    #[test]
+    fn no_letter_is_twice_in_a_menu() {
+        for (name, entries) in BAR {
+            letters(entries, name);
+        }
+        letters(TAB, "the menu of a tab");
+        let names: Vec<Entry> = BAR.iter().map(|(name, _)| Do(0, name)).collect();
+        letters(&names, "the bar");
     }
 }

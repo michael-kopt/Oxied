@@ -19,17 +19,16 @@ use oxied_core::source::{Folders, Memory, OnDisk, Progress, Source};
 use oxied_core::tabs::{Opened, Tab, TabId};
 use oxied_core::{APP_NAME, metrics, text};
 use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::{
-    IDCANCEL, IDNO, IDYES, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNOCANCEL, MessageBoxW,
-    SW_SHOWNORMAL,
-};
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, w};
 
+use super::strip::Closed;
 use super::{
     App, Arrived, Loaded, SAVE, SAVE_AS, SAVE_CLOSE, WM_APP_LOADED, WM_APP_SAVED, load, post,
 };
 use crate::file_dialog;
 use crate::files::{self, FILES};
+use crate::message::{self, CANCEL, NO, YES};
 
 /// A tab whose file is written to now.
 pub struct Work {
@@ -68,12 +67,7 @@ pub struct Before {
 impl App {
     /// Tells the user something that needs no answer.
     pub(super) fn say(&self, text: &str) {
-        let (text, title) = (HSTRING::from(text), HSTRING::from(APP_NAME));
-        // SAFETY: both strings outlive the call. No borrow is held.
-        unsafe {
-            let flags = MB_OK | MB_ICONINFORMATION;
-            MessageBoxW(Some(self.hwnd), &text, &title, flags)
-        };
+        message::tell(self.hwnd, APP_NAME, text);
     }
 
     fn name_of(tab: &Tab) -> Name {
@@ -112,6 +106,7 @@ impl App {
             key: tab.key,
             untitled: tab.untitled,
             path: tab.path.clone(),
+            pinned: tab.pinned,
             look: match editors.get(&tab.id) {
                 Some(editor) => Some(editor.borrow().look()),
                 None => looks.get(&tab.id).cloned(),
@@ -157,6 +152,7 @@ impl App {
                     key: *key,
                     untitled: name.untitled,
                     path: name.path,
+                    pinned: false,
                     look: None,
                 }),
                 Err(_) if recovery::set_aside(folder, *key).is_ok() => damaged += 1,
@@ -263,21 +259,18 @@ impl App {
     }
 
     fn ask_patch(&self, pending: &Pending) -> Patched {
-        let text = HSTRING::from(format!(
+        let text = format!(
             "Oxied ended while it wrote changes into {} ({}). Some are in the file, others are \
              not.\n\nYes: write the rest of the changes\nNo: put the old bytes back\nCancel: \
              leave the file as it is and ask again at the next start",
             pending.path.display(),
             text::length(pending.bytes())
-        ));
-        let flags = MB_YESNOCANCEL | MB_ICONWARNING;
-        // SAFETY: both strings outlive the call. No borrow is held.
-        let answer =
-            unsafe { MessageBoxW(Some(self.hwnd), &text, &HSTRING::from(APP_NAME), flags) };
-        if answer != IDYES && answer != IDNO {
+        );
+        let answer = message::ask(self.hwnd, &text, &[YES, NO, ("Cancel", CANCEL)], 0);
+        if answer == CANCEL {
             return Patched::Partly;
         }
-        let new = answer == IDYES;
+        let new = answer == YES.1;
         match pending.finish(new, FILES.identify) {
             Ok(()) if new => Patched::New,
             Ok(()) => Patched::Old,
@@ -417,7 +410,11 @@ impl App {
         }
         let target = if other_name || untitled {
             let start = if untitled {
-                PathBuf::from(format!("{title}.txt"))
+                let start = PathBuf::from(&title);
+                match start.extension() {
+                    Some(_) => start,
+                    None => start.with_added_extension("txt"),
+                }
             } else {
                 path.clone()
             };
@@ -593,6 +590,18 @@ impl App {
         }
         self.on_changed();
         self.refresh_menu();
+        self.close_goes_on();
+    }
+
+    /// The journal of this tab gets its new name.
+    pub(super) fn renamed(&self, id: TabId) {
+        let name = self.tabs.borrow().get(id).map(Self::name_of);
+        if let (Some(recorder), Some(name)) = (&self.recorder, name) {
+            recorder.rename(name);
+        }
+        if let Some(editor) = self.editors.borrow().get(&id) {
+            editor.borrow().doc().log_anew();
+        }
     }
 
     fn tell(&self, note: &str) {
@@ -786,35 +795,40 @@ impl App {
     // The end.
 
     /// Asks what to do with changes in the active tab, and closes it.
-    pub(super) fn ask_close(&self) {
-        let Some(id) = self.active_id() else { return };
+    pub(super) fn ask_close(&self) -> Closed {
+        let Some(id) = self.active_id() else {
+            return Closed::No;
+        };
         if self.working(id) {
-            return self.tell("It is being saved. Ctrl+S can stop that");
+            self.tell("It is being saved. Ctrl+S can stop that");
+            return Closed::No;
         }
         if self.conflicts.borrow().contains_key(&id) {
             if !self.ask(&format!(
                 "The changes to {} are kept, but not saved. Discard them for good?",
                 self.path()
             )) {
-                return;
+                return Closed::No;
             }
         } else if self.editor().is_some_and(|e| e.borrow().dirty()) {
-            let text = HSTRING::from(format!("Save the changes to {}?", self.path()));
-            let flags = MB_YESNOCANCEL | MB_ICONWARNING;
-            let title = HSTRING::from(APP_NAME);
-            // SAFETY: both strings outlive the call. No borrow is held.
-            let answer = unsafe { MessageBoxW(Some(self.hwnd), &text, &title, flags) };
-            if answer == IDYES {
-                return self.save(false, true);
+            let text = format!("Save the changes to {}?", self.path());
+            let answer = message::ask(self.hwnd, &text, &[YES, NO, ("Cancel", CANCEL)], 0);
+            if answer == YES.1 {
+                self.save(false, true);
+                return match self.will_close(id) {
+                    true => Closed::Later,
+                    false => Closed::No,
+                };
             }
-            if answer == IDCANCEL || answer.0 == 0 {
-                return;
+            if answer == CANCEL {
+                return Closed::No;
             }
         }
         self.close(id);
+        Closed::Yes
     }
 
-    fn close(&self, id: TabId) {
+    pub(super) fn close(&self, id: TabId) {
         let closed = self.tabs.borrow_mut().close(id);
         let Some(tab) = closed else { return };
         self.asked.borrow_mut().retain(|(id, _)| *id != tab.id);
@@ -829,6 +843,7 @@ impl App {
         }
         self.note_session();
         self.refresh();
+        self.close_goes_on();
     }
 
     /// Whether the program may end now. Everything is on the disk then.

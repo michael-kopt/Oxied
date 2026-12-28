@@ -77,7 +77,7 @@ Use the workflow of Ferrum Navigator, with the same folders: `crates`, `docs`, `
 - Copy the whole result folder back from the machine instead of a list of picture names per suite.
 - Compare saved files by hash or exact bytes in every suite that writes.
 
-**Suites to write:** `open` and `jump` (M1), `edit` and `input` (M2), `session`, `save`, `patch`, `crash` and `external` (M3), `encoding` (M4), `text`, `column` and `search` (M5), `hex` and `compare` (M6), `look`, `access`, `dpi`, `clean` and `scenario` (M7).
+**Suites to write:** `open` and `jump` (M1), `edit` and `input` (M2), `session`, `save`, `patch`, `crash` and `external` (M3), `encoding` (M4), `text`, `column`, `search`, `tabs` and `look` (M5), `hex` and `compare` (M6), `access`, `dpi`, `clean` and `scenario` (M7).
 
 **Power loss.** Ending the process does not test flushing, because Windows still writes what the program handed over. Add a runner on the development PC that switches the virtual machine off hard during a journal write, a save and a patch, starts it again and checks recovery. Do this on a snapshot, so a damaged machine can be set back. *(Done in M3: `run-power.ps1`. The snapshot `clean` is there for that and was not needed.)*
 
@@ -311,7 +311,7 @@ Use the [Notepad++ Edit menu](docs/reference/notepad-plus-plus-edit-menu.png) as
 | Read-only | Lock a tab against edits without changing the file, and show it in the status bar |
 | Character Panel / Clipboard History | Show characters and code values. Keep a bounded, session-only history of copies made in Oxied, with clear and disable controls |
 
-**Menu bar.** File, Edit, Search, View, Encoding, Language, Settings, Window and Help. Language only selects highlighting. Leave out Tools, Macro, Run and Plugins from the reference, in line with the scope boundary.
+**Menu bar.** File, Edit, Text, Selection, Search, View, Encoding, Language, Settings, Window and Help. The Edit menu of Notepad++ is three menus here: Edit has undo, the clipboard, inserting and Read-Only; Text has the changes to lines, letters, comments and blanks; Selection has rectangles, several selections and On Selection. Language only selects highlighting. Leave out Tools, Macro, Run and Plugins from the reference, in line with the scope boundary.
 
 - [x] Add find next/previous, find all, wrap, match case, whole word, escaped sequences, regular expressions, replace, replace all, go to line and bookmarks. Support selection, current document and open tabs.
   *(Done: `find.rs` and `app/search.rs`, one dialog for all of it. F3 in the dialog works, too.)*
@@ -332,7 +332,17 @@ Use the [Notepad++ Edit menu](docs/reference/notepad-plus-plus-edit-menu.png) as
 - **Rectangle and repeated matches.** `column` fills five lines, one empty and one short, with numbers from 8, edits three repeated words at once, and compares the saved bytes after each and after undo.
 - **Pages.** `search` finds matches over the edges of pages and of the parts that are read, and stops a search in a file of 2 TiB. Unit tests move a match over every edge in three encodings.
 
-Open: opening a real web link was not tested, as that starts a browser; only that other links are refused. The sound of the new dialogs in Narrator, fallback glyphs in rectangles and a real Japanese input method are for the check by hand. The dialogs stay light when Windows is dark.
+Open: opening a real web link was not tested, as that starts a browser; only that other links are refused. The sound of the new dialogs in Narrator, fallback glyphs in rectangles and a real Japanese input method are for the check by hand.
+
+**After M5: tabs and themes.** Asked for on 28 December 2026.
+
+- [x] Give a tab the menu of Notepad++ without its entries for opening elsewhere, the recycle bin, printing, read-only, moving the document and tab colors. It closes, closes several, pins, saves, renames, reloads and copies names.
+  *(Done: `app/strip.rs`. Every entry is in the menu bar, too. Pinned tabs come first, and closing several always spares them. Renaming changes the file on the disk, never replaces another one, and works with unsaved changes. A tab without a file gets a name that lasts.)*
+- [x] Move tabs with the mouse, and with Ctrl+Shift+Page Up and Page Down. The session keeps the order.
+- [x] Show dialogs, messages and panels in the light or dark theme, also when it changes while they are open.
+  *(Done: `skin.rs` from Ferrum, and `message.rs` in place of the message boxes of Windows. Only the message that the program cannot start is still one of Windows. A contrast theme leaves everything to Windows; that was not looked at again.)*
+
+The suites `tabs` and `look` test this; `look` also takes a picture of each window in both themes. With them all 16 suites pass in the virtual machine, 481 checks, and 149 unit tests.
 
 ### M6 — Complete the hex workflow
 
@@ -360,6 +370,20 @@ Open: opening a real web link was not tested, as that starts a browser; only tha
   | Search match background, with black text | `#EDD400` | `#EDD400` | dark `marked`, new use |
   | Edited bytes: underline, not text color | `#C24E00` | `#FFA640` | `warning`, new use |
   | Invalid bytes: box around the byte | `#B80000` | `#FF7070` | `danger`, new use |
+
+  **Colors for languages.** Those that GitHub publishes for its two themes. They are in `theme.rs`, where a unit test holds each to a contrast of 4.5 or more on the grounds above. Atom's One Light was the other candidate, but five of its six main colors are below that on `#ECECEC`, comments at 2.2.
+
+  | Role | Light | Dark |
+  |---|---|---|
+  | Comment | `#59636E` | `#9198A1` |
+  | Keyword | `#CF222E` | `#FF7B72` |
+  | String | `#0A3069` | `#A5D6FF` |
+  | Number, constant, attribute | `#0550AE` | `#79C0FF` |
+  | Function, section | `#6639BA` | `#D2A8FF` |
+  | Tag | `#116329` | `#7EE787` |
+  | Variable, key | `#953800` | `#FFA657` |
+  | Heading | `#0550AE` | `#79C0FF`, as GitHub's `#1F6FEB` has only 3.9 |
+  | Error | `#82071E` | `#F85149` |
 
 - [ ] Keep the layout compact. Show tabs and dirty indicators above the editor. Put offset, line/column, selection length, encoding, EOL and insert/overwrite state in the status bar. Allow changing encoding and view mode from there.
 - [ ] Repeat the accessibility and input checks from M1 and M2 as a full regression pass. Test per-monitor DPI, Narrator, high contrast, Explorer integration, multiple files on launch and portable startup. Make file associations opt-in. Keep local recovery paths visible to users of portable builds.

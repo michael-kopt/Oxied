@@ -4,23 +4,26 @@
 
 use std::cell::Cell;
 
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateSolidBrush, DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
     DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FillRect, HDC,
-    HFONT, HGDIOBJ, InvalidateRect, PAINTSTRUCT, SelectObject, SetBkMode, SetTextColor,
-    TRANSPARENT,
+    HFONT, HGDIOBJ, InvalidateRect, PAINTSTRUCT, ScreenToClient, SelectObject, SetBkMode,
+    SetTextColor, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{
-    TCIF_TEXT, TCITEMW, TCM_DELETEALLITEMS, TCM_GETCURSEL, TCM_GETITEMCOUNT, TCM_GETITEMRECT,
-    TCM_GETITEMW, TCM_INSERTITEMW, TCM_SETCURSEL, TCS_FOCUSNEVER, WC_TABCONTROLW,
+    TCHITTESTINFO, TCIF_TEXT, TCITEMW, TCM_DELETEALLITEMS, TCM_GETCURSEL, TCM_GETITEMCOUNT,
+    TCM_GETITEMRECT, TCM_GETITEMW, TCM_HITTEST, TCM_INSERTITEMW, TCM_SETCURSEL, TCM_SETITEMW,
+    TCS_FOCUSNEVER, WC_TABCONTROLW,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, GetClientRect, HMENU, SendMessageW, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_ERASEBKGND, WM_GETFONT, WM_NCDESTROY, WM_PAINT, WM_SETFONT, WS_CHILD, WS_CLIPSIBLINGS,
-    WS_VISIBLE,
+    CreateWindowExW, GetClientRect, GetParent, GetSystemMetrics, HMENU, SM_CXDRAG, SendMessageW,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CAPTURECHANGED, WM_ERASEBKGND, WM_GETFONT,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_SETFONT, WS_CHILD,
+    WS_CLIPSIBLINGS, WS_VISIBLE,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, Result, w};
 
@@ -28,6 +31,8 @@ use crate::palette::Palette;
 
 pub const TABS_ID: u16 = 10;
 pub const STATUS_ID: u16 = 11;
+/// Sent to the parent: the tab at wParam goes to where the one at lParam is.
+pub const WM_APP_TAB_MOVED: u32 = WM_APP + 14;
 const STATUS_CLASS: PCWSTR = w!("msctls_statusbar32");
 const SBARS_SIZEGRIP: u32 = 0x0100;
 const SB_SETPARTS: u32 = 0x0404;
@@ -39,6 +44,7 @@ const SB_GETTEXTW: u32 = 0x040D;
 
 thread_local! {
     static PALETTE: Cell<Option<Palette>> = const { Cell::new(None) };
+    static HELD: Cell<Option<Held>> = const { Cell::new(None) };
 }
 
 /// The colors for both controls, from now on.
@@ -87,7 +93,11 @@ impl TabStrip {
 
     /// Shows these names. Tells the parent nothing.
     pub fn show(&self, names: &[String], active: Option<usize>) {
-        send(self.0, TCM_DELETEALLITEMS, 0, 0);
+        // Where the strip is scrolled to stays as long as the tabs do.
+        let same = send(self.0, TCM_GETITEMCOUNT, 0, 0) == names.len() as isize;
+        if !same {
+            send(self.0, TCM_DELETEALLITEMS, 0, 0);
+        }
         for (index, name) in names.iter().enumerate() {
             // The control would underline what follows an ampersand.
             let mut text: Vec<u16> = name.replace('&', "&&").encode_utf16().collect();
@@ -97,12 +107,21 @@ impl TabStrip {
                 pszText: PWSTR(text.as_mut_ptr()),
                 ..Default::default()
             };
-            send(self.0, TCM_INSERTITEMW, index, &raw const item as isize);
+            let message = if same { TCM_SETITEMW } else { TCM_INSERTITEMW };
+            send(self.0, message, index, &raw const item as isize);
         }
         if let Some(active) = active {
             send(self.0, TCM_SETCURSEL, active, 0);
         }
         self.repaint();
+    }
+
+    /// The tab at a point of the screen.
+    pub fn at(&self, x: i32, y: i32) -> Option<usize> {
+        let mut point = POINT { x, y };
+        // SAFETY: a live window of this thread.
+        let _ = unsafe { ScreenToClient(self.0, &mut point) };
+        hit(self.0, point)
     }
 
     pub fn selected(&self) -> Option<usize> {
@@ -152,6 +171,83 @@ impl StatusBar {
     }
 }
 
+fn hit(strip: HWND, point: POINT) -> Option<usize> {
+    let mut test = TCHITTESTINFO {
+        pt: point,
+        ..Default::default()
+    };
+    usize::try_from(send(strip, TCM_HITTEST, 0, &raw mut test as isize)).ok()
+}
+
+fn place_of(strip: HWND, index: usize) -> RECT {
+    let mut place = RECT::default();
+    send(strip, TCM_GETITEMRECT, index, &raw mut place as isize);
+    place
+}
+
+/// A tab that the mouse holds: where it was pressed, and whether it moves yet.
+#[derive(Debug, Clone, Copy)]
+struct Held {
+    start: i32,
+    moves: bool,
+}
+
+/// Moves the tab that is held to where the mouse is. After each step the
+/// mouse is on that tab, so tabs of different widths do not change places
+/// again and again.
+fn drag(strip: HWND, msg: u32, lparam: LPARAM) {
+    let x = i32::from(lparam.0 as i16);
+    match msg {
+        WM_LBUTTONDOWN => {
+            let y = i32::from((lparam.0 >> 16) as i16);
+            let held = hit(strip, POINT { x, y }).map(|_| Held {
+                start: x,
+                moves: false,
+            });
+            HELD.set(held);
+            if held.is_some() {
+                // SAFETY: a live window of this thread.
+                unsafe { SetCapture(strip) };
+            }
+        }
+        WM_MOUSEMOVE => {
+            let Some(mut held) = HELD.get() else { return };
+            // SAFETY: reads a setting of the system.
+            let far = unsafe { GetSystemMetrics(SM_CXDRAG) }.max(4);
+            held.moves |= (x - held.start).abs() > far;
+            HELD.set(Some(held));
+            let selected = send(strip, TCM_GETCURSEL, 0, 0);
+            let Some(from) = usize::try_from(selected).ok().filter(|_| held.moves) else {
+                return;
+            };
+            let own = place_of(strip, from);
+            let width = own.right - own.left;
+            let count = send(strip, TCM_GETITEMCOUNT, 0, 0).max(0) as usize;
+            let left = (0..from).find(|&index| {
+                let place = place_of(strip, index);
+                x < place.right.min(place.left + width)
+            });
+            let right = (from + 1..count).rev().find(|&index| {
+                let place = place_of(strip, index);
+                x > place.left.max(place.right - width)
+            });
+            // SAFETY: tells the parent of a live window plain values.
+            unsafe {
+                if let (Some(to), Ok(parent)) = (left.or(right), GetParent(strip)) {
+                    let (from, to) = (WPARAM(from), LPARAM(to as isize));
+                    SendMessageW(parent, WM_APP_TAB_MOVED, Some(from), Some(to));
+                }
+            }
+        }
+        WM_LBUTTONUP if HELD.take().is_some() => {
+            // SAFETY: gives back what was taken above.
+            let _ = unsafe { ReleaseCapture() };
+        }
+        WM_CAPTURECHANGED => HELD.set(None),
+        _ => {}
+    }
+}
+
 unsafe extern "system" fn control_proc(
     hwnd: HWND,
     msg: u32,
@@ -183,7 +279,12 @@ unsafe extern "system" fn control_proc(
         }
     }
     // SAFETY: forwards the unmodified message along the subclass chain.
-    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+    let result = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+    if id == usize::from(TABS_ID) {
+        // After the control has chosen the tab.
+        drag(hwnd, msg, lparam);
+    }
+    result
 }
 
 fn paint(hwnd: HWND, draw: impl FnOnce(HDC, RECT)) {

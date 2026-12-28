@@ -8,6 +8,7 @@ Ctrl+R              Read the file again
 Ctrl+W              Close the tab
 Ctrl+Tab            Next tab
 Ctrl+Shift+Tab      Previous tab
+Ctrl+Shift+Page Up  Move the tab to the left; Page Down to the right
 Alt+F4              Exit
 
 Ctrl+Z              Undo, also Alt+Backspace

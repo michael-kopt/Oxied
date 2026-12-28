@@ -620,17 +620,6 @@ impl App {
         }
     }
 
-    pub(super) fn panels_changed(&self, palette: Palette) {
-        let panels = [
-            self.search.results.get(),
-            self.characters.get(),
-            self.history_panel.get(),
-        ];
-        for panel in panels.into_iter().flatten() {
-            panel.set_palette(palette);
-        }
-    }
-
     /// Goes to a result.
     pub(super) fn go_to_result(&self, row: usize) {
         let place = {

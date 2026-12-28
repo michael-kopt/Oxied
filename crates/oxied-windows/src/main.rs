@@ -23,8 +23,12 @@ mod instance;
 #[cfg(windows)]
 mod menu_bar;
 #[cfg(windows)]
+mod message;
+#[cfg(windows)]
 mod palette;
 mod panel;
+#[cfg(windows)]
+mod skin;
 #[cfg(windows)]
 mod timing;
 #[cfg(windows)]

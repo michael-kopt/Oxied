@@ -74,11 +74,29 @@ fn replace(new: &Path, target: &Path) -> io::Result<()> {
             MoveFileExW(new, target, MOVEFILE_WRITE_THROUGH)
         }
     };
-    result.map_err(|error| match error.code().0 as u32 {
-        // An error of Win32, for a message in words.
+    result.map_err(in_words)
+}
+
+/// An error of Win32, for a message in words.
+fn in_words(error: windows::core::Error) -> io::Error {
+    match error.code().0 as u32 {
         code if code >> 16 == 0x8007 => io::Error::from_raw_os_error((code & 0xFFFF) as i32),
         _ => io::Error::other(error.message()),
-    })
+    }
+}
+
+/// Gives a file another name in its folder. Never replaces another file.
+pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    let (from, to) = (wide(from), wide(to));
+    // SAFETY: both strings end with a zero and outlive the call.
+    let result = unsafe {
+        MoveFileExW(
+            PCWSTR(from.as_ptr()),
+            PCWSTR(to.as_ptr()),
+            MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    result.map_err(in_words)
 }
 
 fn free(folder: &Path) -> Option<u64> {

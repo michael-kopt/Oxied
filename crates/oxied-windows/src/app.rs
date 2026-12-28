@@ -40,8 +40,8 @@ use windows::Win32::UI::HiDpi::{
     SystemParametersInfoForDpi,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, IsWindowEnabled, VK_BACK, VK_DELETE, VK_DOWN, VK_F3, VK_INSERT, VK_LEFT,
-    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    GetKeyState, IsWindowEnabled, VK_BACK, VK_DELETE, VK_DOWN, VK_F3, VK_INSERT, VK_LEFT, VK_NEXT,
+    VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -49,18 +49,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateAcceleratorTableW, CreateMenu, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyAcceleratorTable, DestroyWindow, DispatchMessageW, EnableMenuItem, FALT, FCONTROL,
     FSHIFT, FVIRTKEY, GA_ROOT, GWLP_USERDATA, GetAncestor, GetClientRect, GetForegroundWindow,
-    GetMenu, GetMessageW, GetWindowLongPtrW, GetWindowRect, HICON, HMENU, IDC_ARROW, IDYES,
-    IsChild, IsDialogMessageW, LoadCursorW, LoadIconW, MB_DEFBUTTON2, MB_ICONERROR,
-    MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNO, MF_BYCOMMAND, MF_CHECKED, MF_ENABLED,
-    MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, MessageBoxW, MoveWindow,
-    NONCLIENTMETRICSW, PostMessageW, PostQuitMessage, RegisterClassExW, SPI_GETNONCLIENTMETRICS,
-    SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TranslateAcceleratorW,
-    TranslateMessage, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_COPYDATA,
-    WM_DESTROY, WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_INITMENUPOPUP, WM_KEYDOWN,
-    WM_NCDESTROY, WM_NOTIFY, WM_QUERYENDSESSION, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE,
-    WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER, WNDCLASSEXW, WS_CLIPCHILDREN,
-    WS_OVERLAPPEDWINDOW,
+    GetMenu, GetMenuState, GetMessageW, GetWindowLongPtrW, GetWindowRect, HICON, HMENU, IDC_ARROW,
+    IsChild, IsDialogMessageW, LoadCursorW, LoadIconW, MB_ICONERROR, MB_OK, MENU_ITEM_FLAGS,
+    MF_BYCOMMAND, MF_CHECKED, MF_ENABLED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING,
+    MF_UNCHECKED, MSG, MessageBoxW, MoveWindow, NONCLIENTMETRICSW, PostMessageW, PostQuitMessage,
+    RegisterClassExW, SPI_GETNONCLIENTMETRICS, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER,
+    SendMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
+    ShowWindow, TranslateAcceleratorW, TranslateMessage, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP,
+    WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES,
+    WM_ERASEBKGND, WM_INITMENUPOPUP, WM_KEYDOWN, WM_NCDESTROY, WM_NOTIFY, WM_QUERYENDSESSION,
+    WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER,
+    WNDCLASSEXW, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
@@ -69,13 +68,16 @@ use crate::files::{self, FILES};
 use crate::palette::{self, Palette};
 use crate::panel::{Panel, WM_APP_CHOSEN};
 use crate::viewport::{self, Content, Viewport, WM_APP_CHANGED, WM_APP_FOCUSED, WM_APP_PAINTED};
-use crate::{clipboard, dialog, file_dialog, goto, instance, menu_bar, panel, timing};
+use crate::{
+    clipboard, dialog, file_dialog, goto, instance, menu_bar, message, panel, skin, timing,
+};
 
 mod convert;
 mod edit;
 mod keep;
 mod menu;
 mod search;
+mod strip;
 
 const CLASS: PCWSTR = w!("OxiedMain");
 /// lParam is a boxed [`Loaded`].
@@ -149,6 +151,18 @@ const SESSION: u16 = 168;
 const RECOVERY: u16 = 169;
 /// Not in the menu: saves and closes.
 const SAVE_CLOSE: u16 = 170;
+/// From here to the last one they close several tabs.
+const CLOSE_OTHERS: u16 = 171;
+const CLOSE_UNPINNED: u16 = 172;
+const CLOSE_LEFT: u16 = 173;
+const CLOSE_RIGHT: u16 = 174;
+const CLOSE_UNCHANGED: u16 = 175;
+const PIN: u16 = 176;
+const RENAME: u16 = 177;
+const MOVE_LEFT: u16 = 178;
+const MOVE_RIGHT: u16 = 179;
+/// Not in the menu: goes on closing.
+const CLOSE_MORE: u16 = 180;
 
 /// Whether a file is still what was opened.
 struct Checked {
@@ -265,6 +279,8 @@ struct App {
     split_at: Cell<usize>,
     /// Commands that need a file.
     for_files: Vec<u16>,
+    /// Tabs that are being closed.
+    closing: RefCell<Option<strip::Closing>>,
     /// What was entered in the column editor the last time.
     column: RefCell<Vec<(u16, dialog::Value)>>,
 }
@@ -671,6 +687,7 @@ impl App {
             split_at: Cell::new(80),
             column: RefCell::default(),
             for_files: menu::for_files(),
+            closing: RefCell::default(),
         };
         app.update_font();
         app.apply_palette(palette);
@@ -729,6 +746,7 @@ impl App {
     fn apply_palette(&self, palette: Palette) {
         self.palette.set(palette);
         chrome::set_palette(palette);
+        skin::set(palette);
         palette::frame(self.hwnd, palette.is_dark());
         menu_bar::set_popups(palette.popups());
         menu_bar::repaint(self.hwnd);
@@ -737,7 +755,6 @@ impl App {
         for view in self.views() {
             view.set_palette(palette);
         }
-        self.panels_changed(palette);
     }
 
     fn layout(&self) {
@@ -938,21 +955,8 @@ impl App {
 
     /// Shows the tabs as they are now.
     fn refresh(&self) {
-        let active = self.tabs.borrow().active_index();
         self.names.borrow_mut().0.clear();
         self.show_names();
-        let state = if active.is_some() {
-            MF_ENABLED
-        } else {
-            MF_GRAYED
-        };
-        // SAFETY: changes the menu of our own window.
-        unsafe {
-            let bar = GetMenu(self.hwnd);
-            for id in [CLOSE, NEXT, PREVIOUS, RELOAD] {
-                let _ = EnableMenuItem(bar, u32::from(id), MF_BYCOMMAND | state);
-            }
-        }
         self.refresh_content();
     }
 
@@ -975,6 +979,11 @@ impl App {
                 Some(active) => format!("{} - {APP_NAME}", names[active]),
                 None => APP_NAME.to_string(),
             };
+            let pin = |(name, tab): (String, &Tab)| match tab.pinned {
+                true => format!("\u{1F4CC} {name}"),
+                false => name,
+            };
+            let names: Vec<String> = names.into_iter().zip(tabs.all()).map(pin).collect();
             (names, title, active)
         };
         let old = self.names.replace((names.clone(), title.clone()));
@@ -1113,6 +1122,7 @@ impl App {
         // SAFETY: changes the menu of our own window.
         unsafe {
             let bar = GetMenu(self.hwnd);
+            self.refresh_tab_commands(bar);
             let checks = {
                 let settings = self.settings.borrow();
                 [
@@ -1247,11 +1257,7 @@ impl App {
 
     /// Yes or no. "No" is what Enter chooses.
     fn ask(&self, question: &str) -> bool {
-        let flags = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2;
-        let (question, title) = (HSTRING::from(question), HSTRING::from(APP_NAME));
-        // SAFETY: both strings outlive the call. No borrow is held, as other
-        // messages are handled meanwhile.
-        unsafe { MessageBoxW(Some(self.hwnd), &question, &title, flags) == IDYES }
+        message::ask(self.hwnd, question, &[message::YES, message::NO], 1) == message::YES.1
     }
 
     /// Whether changes may be lost, if there are any in these tabs.
@@ -1347,9 +1353,10 @@ impl App {
     fn reload(&self) {
         let tab = {
             let tabs = self.tabs.borrow();
-            tabs.active().map(|tab| (tab.id, tab.path.clone()))
+            let file = |tab: &Tab| Some((tab.id, tab.file()?.to_path_buf()));
+            tabs.active().and_then(file)
         };
-        let Some((id, path)) = tab.filter(|(_, path)| !path.as_os_str().is_empty()) else {
+        let Some((id, path)) = tab else {
             return;
         };
         if self.working(id) || self.conflicts.borrow().contains_key(&id) {
@@ -1548,7 +1555,9 @@ impl App {
             SAVE | SAVE_AS | SAVE_CLOSE | PATCH | EXPORT_CHANGES | SAVE_SELECTION | CLOSE
             | RELOAD => self.editor().is_some_and(|e| e.borrow().typing()),
             _ if convert::edits(command) => self.editor().is_some_and(|e| e.borrow().typing()),
-            EXIT => self.editors.borrow().values().any(|e| e.borrow().typing()),
+            EXIT | CLOSE_OTHERS..=CLOSE_UNCHANGED => {
+                self.editors.borrow().values().any(|e| e.borrow().typing())
+            }
             _ => false,
         };
         let mut later = self.later.borrow_mut();
@@ -1653,7 +1662,16 @@ impl App {
         }
         match id {
             NEW => self.add_untitled(),
-            SAVE | SAVE_AS | SAVE_CLOSE => return self.save(id == SAVE_AS, id == SAVE_CLOSE),
+            SAVE | SAVE_AS => return self.save(id == SAVE_AS, false),
+            SAVE_CLOSE => {
+                self.save(false, true);
+                return self.close_goes_on();
+            }
+            CLOSE_OTHERS..=CLOSE_UNCHANGED => return self.close_many(id),
+            CLOSE_MORE => return self.close_more(),
+            RENAME => return self.rename(),
+            PIN => self.toggle_pin(),
+            MOVE_LEFT | MOVE_RIGHT => self.move_active(id == MOVE_LEFT),
             PATCH => return self.patch(),
             SAVE_SELECTION => return self.export_selection(),
             EXPORT_CHANGES => return self.export_changes(),
@@ -1753,13 +1771,11 @@ impl App {
     }
 
     fn about(&self) {
-        let text = HSTRING::from(format!(
+        let text = format!(
             "{APP_NAME} {VERSION}\n\nA text and hex editor for files of any size.\n\n\
              MIT or Apache License 2.0"
-        ));
-        let flags = MB_OK | MB_ICONINFORMATION;
-        // SAFETY: both strings outlive the call.
-        unsafe { MessageBoxW(Some(self.hwnd), &text, &HSTRING::from("About Oxied"), flags) };
+        );
+        message::tell(self.hwnd, "About Oxied", &text);
     }
 
     fn handle(&self, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
@@ -1805,6 +1821,11 @@ impl App {
                 }
                 Some(LRESULT(0))
             }
+            chrome::WM_APP_TAB_MOVED => {
+                self.move_tab(wparam.0, lparam.0.max(0) as usize);
+                Some(LRESULT(0))
+            }
+            WM_CONTEXTMENU => self.on_context_menu(wparam, lparam),
             WM_DROPFILES => {
                 self.on_dropped(HDROP(wparam.0 as *mut _));
                 Some(LRESULT(0))

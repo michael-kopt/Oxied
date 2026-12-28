@@ -20,7 +20,8 @@ An early build. Not for daily use: keep copies of files that matter.
 - Opens the same tabs again, with changes that were not saved, also after a
   crash; undo starts anew then
 - Notices when another program changes an open file
-- Light and Dark follow Windows; contrast themes are respected
+- Tabs can be moved, pinned and renamed; a menu closes several at once
+- Light and Dark follow Windows in all windows; contrast themes are respected
 
 Not there yet: searching for bytes, comparing files, colors for languages.
 Matches of more than 64 KB are not found.

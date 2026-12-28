@@ -39,7 +39,7 @@ again. Until then it shows nothing of the new content.
 
 TEXT COMMANDS
 
-The Edit menu has commands for whole lines, letters, blanks and comments. They
+The Text menu has commands for whole lines, letters, blanks and comments. They
 work on what is selected. With nothing selected, sorting, removing lines and
 the blank operations take the whole file, the others the line of the caret;
 joining then takes the next line, too, and changing case needs a selection.
@@ -122,6 +122,19 @@ to put the old bytes back.
 
 File > Save Selection As writes a part to another file, and File > Export
 Changes writes a list of the changes, as text.
+
+TABS
+
+Pull a tab with the mouse to move it, or press Ctrl+Shift+Page Up or Down. A
+click with the right button opens its menu. The same commands are in the File,
+Edit and Window menus.
+
+Pinned tabs come first. The commands that close several tabs never close
+pinned ones, and ask about each tab with changes that are not saved.
+
+Rename gives the file another name on the disk, in its folder. It never
+replaces another file. Changes that are not saved stay in the tab. A tab
+without a file only gets a name.
 
 TABS AND CHANGES THAT ARE KEPT
 

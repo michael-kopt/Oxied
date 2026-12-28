@@ -71,6 +71,15 @@ public static class Acc {
             if (state == 0 || ((int)Get(root, "accState", i) & state) != 0) names.Add((string)Get(root, "accName", i) ?? "");
         return names.ToArray();
     }
+    // Where the entry with this number is on the screen: left, top, width, height.
+    public static int[] Place(IntPtr h, int number) {
+        var iid = new Guid("00020400-0000-0000-C000-000000000046"); object root;
+        if (AccessibleObjectFromWindow(h, 0xFFFFFFFC, ref iid, out root) != 0) return null;
+        var args = new object[] { 0, 0, 0, 0, number }; var by = new ParameterModifier(5);
+        for (int i = 0; i < 4; i++) by[i] = true;
+        root.GetType().InvokeMember("accLocation", BindingFlags.InvokeMethod, null, root, args, new[] { by }, null, null);
+        return new[] { (int)args[0], (int)args[1], (int)args[2], (int)args[3] };
+    }
 }
 '@
 Add-Type @'
@@ -89,6 +98,12 @@ public static class M {
             for (int i = 0; i < GetMenuItemCount(menu); i++) if (Name(menu, i) == name) found = GetSubMenu(menu, i);
             menu = found;
         }
+        return List(menu);
+    }
+    [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+    // The entries of a menu that is open, whose window this is.
+    public static string[] Open(IntPtr window) { return List(SendMessageW(window, 0x1E1, IntPtr.Zero, IntPtr.Zero)); }
+    static string[] List(IntPtr menu) {
         var all = new string[Math.Max(0, GetMenuItemCount(menu))];
         for (int i = 0; i < all.Length; i++) all[i] = ((GetMenuState(menu, (uint)i, 0x400) & 8) != 0 && GetSubMenu(menu, i) == IntPtr.Zero ? "*" : "") + Name(menu, i);
         return all;
@@ -170,10 +185,10 @@ function Keys([string]$text) {
 # Chooses from the menu, by its number; the menu itself is as Windows makes it.
 function Choose([int]$id) { [void][W]::PostMessage($main, 0x111, $id, 0); Start-Sleep -Milliseconds 150 }
 # Chooses from the menu with the keyboard only, by the names of the entries,
-# as in 'Edit/Line Operations/Join Lines'.
+# as in 'Text/Line Operations/Join Lines'.
 function Menu([string]$path) {
     if (-not (WaitFor { [W]::Front($script:main) } 2000)) { throw 'not in front: input not sent' }
-    $parts = $path -split '/'; $letter = @{ File = 'f'; Edit = 'e'; Search = 's'; View = 'v'; Encoding = 'n'; Language = 'l'; Settings = 't' }[$parts[0]]
+    $parts = $path -split '/'; $letter = @{ File = 'f'; Edit = 'e'; Text = 'x'; Selection = 'i'; Search = 's'; View = 'v'; Encoding = 'n'; Language = 'l'; Settings = 't'; Window = 'w' }[$parts[0]]
     $keys = "%$letter"; $at = $parts[0]
     foreach ($part in $parts[1..($parts.Count - 1)]) {
         $all = @([M]::Items($script:main, $at) -replace '\t.*' -replace '^\*' -ne ''); $place = [array]::IndexOf($all, $part)
@@ -269,6 +284,28 @@ function Mouse($view, [int]$x, [int]$y, [int]$wheel = 0) {
     if ($wheel) { [W]::mouse_event(0x800, 0, 0, $wheel, [UIntPtr]::Zero) }
     else { [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }
     Start-Sleep -Milliseconds 100
+}
+
+# The middle of a tab on the screen, counted from 0.
+function TabPlace([int]$index) {
+    [void][W]::SetThreadDpiAwarenessContext(-4)
+    $place = [Acc]::Place($script:tabStrip, $index + 1); [int]($place[0] + $place[2] / 2), [int]($place[1] + $place[3] / 2)
+}
+# Opens the menu of a tab with the mouse, and gives its window.
+function TabMenu([int]$index) {
+    if (-not (WaitFor { [W]::Front($script:main) } 2000)) { throw 'not in front: input not sent' }
+    $x, $y = TabPlace $index; [void][W]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 80
+    [W]::mouse_event(8, 0, 0, 0, [UIntPtr]::Zero); [W]::mouse_event(16, 0, 0, 0, [UIntPtr]::Zero)
+    if (-not (WaitFor { $script:popup = [W]::FindWindowEx(0, 0, '#32768', 0); $popup -ne 0 -and [W]::IsWindowVisible($popup) } 3000)) { throw 'no menu for the tab' }
+    Start-Sleep -Milliseconds 200; $script:popup
+}
+# Pulls a tab by the mouse to the middle of another one, or beside it.
+function PullTab([int]$from, [int]$to, [int]$beside = 0) {
+    if (-not (WaitFor { [W]::Front($script:main) } 2000)) { throw 'not in front: input not sent' }
+    $x, $y = TabPlace $from; $end = (TabPlace $to)[0] + $beside
+    [void][W]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 80; [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 80
+    foreach ($step in 1..12) { [void][W]::SetCursorPos($x + ($end - $x) * $step / 12, $y); Start-Sleep -Milliseconds 20 }
+    [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 150
 }
 
 # Pixels that change when everything is painted anew: there should be none, as

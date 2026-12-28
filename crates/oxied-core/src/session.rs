@@ -15,7 +15,9 @@ pub struct Entry {
     pub key: u64,
     /// That of `new 1`; 0 for a file.
     pub untitled: u32,
+    /// Without a file, the name that the user gave the tab.
     pub path: PathBuf,
+    pub pinned: bool,
     pub look: Option<Look>,
 }
 
@@ -46,6 +48,9 @@ impl Session {
                     let digits = digits.iter().map(|b| format!("{b:02x}"));
                     out.push_str(&format!("path_bytes={}\n", digits.collect::<String>()));
                 }
+            }
+            if tab.pinned {
+                out.push_str("pinned=1\n");
             }
             let Some(look) = &tab.look else { continue };
             let show = match look.show {
@@ -111,6 +116,7 @@ impl Session {
                 key,
                 untitled,
                 path,
+                pinned: find("pinned") == Some("1"),
                 look: look(&find),
             });
         }
@@ -198,6 +204,7 @@ mod tests {
             key,
             untitled,
             path: path.into(),
+            pinned: untitled > 0,
             look,
         };
         let session = Session {
@@ -205,6 +212,7 @@ mod tests {
             tabs: vec![
                 tab(1, 0, "C:\\a = b [tab].txt", Some(look.clone())),
                 tab(u64::MAX, 3, "", Some(look)),
+                tab(8, 4, "ideas", None),
                 tab(9, 0, "line\nbreak", None),
             ],
         };

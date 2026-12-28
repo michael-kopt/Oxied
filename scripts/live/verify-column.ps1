@@ -39,10 +39,10 @@ try {
     [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); [W]::keybd_event($Alt, 0, 2, [UIntPtr]::Zero)
     Check 'Alt and the mouse select one, too' (Picked '^[3-5] selections') (Line); (Picture 'column-mouse').Dispose()
     Chord @() 0x1B; Check 'Escape leaves one caret' (WaitFor { (Status)[3] -notmatch 'selections' }) (Line)
-    Menu 'Edit/Column Mode…'; Check 'the menu explains it' ((Asked) -and (Question) -match 'Alt and drag') 'no message'; Dismiss 0x0D
+    Menu 'Selection/Column Mode…'; Check 'the menu explains it' ((Asked) -and (Question) -match 'Alt and drag') 'no message'; Dismiss 0x0D
     $code = Quit; Check 'it closes cleanly' ($code -eq 0) "exit=$code"
 
-    Launch $rep; [void](WaitOpened 'rep.txt'); $every = 'Edit/Multi-select All'; $next = 'Edit/Multi-select Next/Match Case & Whole Word'
+    Launch $rep; [void](WaitOpened 'rep.txt'); $every = 'Selection/Multi-select All'; $next = 'Selection/Multi-select Next/Match Case & Whole Word'
     foreach ($row in @('Ignore Case & Whole Word', 5), @('Match Case Only', 4), @('Match Whole Word Only', 4), @('Match Case & Whole Word', 3)) {
         Chord $Ctrl $HomeKey; Menu "$every/$($row[0])"; Check "all: $($row[0])" (Picked "^$($row[1]) selections") (Line)
     }
@@ -51,8 +51,8 @@ try {
     Chord $Ctrl 0x5A; [void](WaitFor { (Title) -match '^\*' }); Save
     Check 'and undo gives the same bytes as before' ((Bytes $rep) -eq (Hex $cats)) (Bytes $rep)
     Chord $Ctrl $HomeKey; Menu $next; Check 'the next match is added' (Picked '^2 selections') (Line)
-    Menu 'Edit/Undo the Latest Added Multi-Select'; Check 'and taken away, without an edit' ((Picked '^3 selected') -and (Title) -notmatch '^\*') (Line)
-    Menu $next; Menu 'Edit/Skip Current & Go to Next Multi-select'; [void](Picked '^2 selections'); Keys 'x'
+    Menu 'Selection/Undo the Latest Added Multi-Select'; Check 'and taken away, without an edit' ((Picked '^3 selected') -and (Title) -notmatch '^\*') (Line)
+    Menu $next; Menu 'Selection/Skip Current & Go to Next Multi-select'; [void](Picked '^2 selections'); Keys 'x'
     Check 'one can be skipped' (Has "x dog cat`r`nCat scatter x") (Line)
     Chord $Ctrl 0x5A; $code = Quit; Check 'it closes cleanly' ($code -eq 0) "exit=$code"
 } catch { Check 'the script ran to its end' $false "$_ at line $($_.InvocationInfo.ScriptLineNumber)"; try { (Picture "$([IO.Path]::GetFileNameWithoutExtension($PSCommandPath))-failed").Dispose() } catch {} }

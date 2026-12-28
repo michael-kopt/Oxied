@@ -4,6 +4,7 @@ use std::cell::RefCell;
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemServices::{SS_EDITCONTROL, SS_NOPREFIX};
 use windows::Win32::UI::Controls::{BST_CHECKED, CheckDlgButton, EM_SETSEL, IsDlgButtonChecked};
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -16,6 +17,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, Result};
 
+use crate::skin;
+
 /// After the result and the procedure of a dialog, each of pointer size.
 pub const DWLP_USER: i32 = 2 * size_of::<usize>() as i32;
 /// Sent to the owner of a dialog that stays open: wParam is the control that
@@ -27,6 +30,8 @@ pub const MESSAGE: u16 = 99;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Label,
+    /// A text of several lines, in which & is only that.
+    Text,
     Edit,
     Check,
     /// The first of a group is another kind.
@@ -76,6 +81,7 @@ impl Template {
         let tab = WS_TABSTOP.0;
         let (class, style) = match control.kind {
             Kind::Label => (STATIC, 0),
+            Kind::Text => (STATIC, SS_NOPREFIX.0 | SS_EDITCONTROL.0),
             Kind::Edit => (EDIT, tab | WS_BORDER.0 | ES_AUTOHSCROLL as u32),
             Kind::Check => (BUTTON, tab | WS_GROUP.0 | BS_AUTOCHECKBOX as u32),
             Kind::FirstRadio => (BUTTON, tab | WS_GROUP.0 | BS_AUTORADIOBUTTON as u32),
@@ -92,7 +98,7 @@ impl Template {
     }
 }
 
-fn template(title: &str, size: [u16; 2], controls: &[Control<'_>], modal: bool) -> Vec<u32> {
+pub fn template(title: &str, size: [u16; 2], controls: &[Control<'_>], modal: bool) -> Vec<u32> {
     let mut t = Template(Vec::new());
     let mut style = (DS_CENTER | DS_SETFONT | DS_FIXEDSYS | DS_MODALFRAME) as u32;
     style |= (WS_POPUP | WS_CAPTION | WS_SYSMENU).0;
@@ -221,6 +227,7 @@ unsafe extern "system" fn form_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                     Value::On(on) => check(hwnd, *id, *on),
                 }
             }
+            skin::dress(hwnd);
             1
         }
         WM_COMMAND if (wparam.0 & 0xFFFF) as i32 == IDOK.0 => {
@@ -271,7 +278,10 @@ pub fn open(owner: HWND, title: &str, size: [u16; 2], controls: &[Control<'_>]) 
 
 unsafe extern "system" fn open_proc(hwnd: HWND, msg: u32, wparam: WPARAM, _: LPARAM) -> isize {
     match msg {
-        WM_INITDIALOG => 1,
+        WM_INITDIALOG => {
+            skin::dress(hwnd);
+            1
+        }
         // Only clicks, which are code 0; not what is typed into a field.
         WM_COMMAND if wparam.0 >> 16 & 0xFFFF == 0 => {
             // SAFETY: hands plain values to the owner, which is live.

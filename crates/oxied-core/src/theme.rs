@@ -44,6 +44,50 @@ pub const DARK: Colors = Colors {
     found: 0xEDD400,
 };
 
+/// The colors of languages, on the ground of the editor. The values are those
+/// that GitHub publishes for its two themes (`@primer/primitives`, MIT); only
+/// the dark headings are lighter here. Atom's One Light is too weak on our
+/// light ground.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Syntax {
+    pub comment: u32,
+    pub keyword: u32,
+    pub string: u32,
+    /// Numbers, constants and names of attributes.
+    pub constant: u32,
+    /// Functions, and sections of a settings file.
+    pub entity: u32,
+    pub tag: u32,
+    /// Variables and keys.
+    pub variable: u32,
+    pub heading: u32,
+    pub error: u32,
+}
+
+pub const LIGHT_SYNTAX: Syntax = Syntax {
+    comment: 0x59636E,
+    keyword: 0xCF222E,
+    string: 0x0A3069,
+    constant: 0x0550AE,
+    entity: 0x6639BA,
+    tag: 0x116329,
+    variable: 0x953800,
+    heading: 0x0550AE,
+    error: 0x82071E,
+};
+
+pub const DARK_SYNTAX: Syntax = Syntax {
+    comment: 0x9198A1,
+    keyword: 0xFF7B72,
+    string: 0xA5D6FF,
+    constant: 0x79C0FF,
+    entity: 0xD2A8FF,
+    tag: 0x7EE787,
+    variable: 0xFFA657,
+    heading: 0x79C0FF,
+    error: 0xF85149,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -63,6 +107,19 @@ mod tests {
     fn contrast(a: u32, b: u32) -> f64 {
         let (a, b) = (luminance(a), luminance(b));
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn languages_are_readable_in_both_themes() {
+        for (s, ground) in [(LIGHT_SYNTAX, LIGHT.ground), (DARK_SYNTAX, DARK.ground)] {
+            for color in [
+                s.comment, s.keyword, s.string, s.constant, s.entity, s.tag, s.variable, s.heading,
+                s.error,
+            ] {
+                let found = contrast(color, ground);
+                assert!(found >= 4.5, "{color:06X} on {ground:06X}: {found:.2}");
+            }
+        }
     }
 
     #[test]
