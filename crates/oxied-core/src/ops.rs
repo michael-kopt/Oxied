@@ -13,9 +13,11 @@ use std::sync::atomic::Ordering;
 use crate::document::Snapshot;
 use crate::encoding::{Encoding, decode, encode, put};
 use crate::find::{Finder, Template, Text, is_word};
+use crate::format::{self, Look, blank};
 use crate::pieces::{ADDED, Piece};
 use crate::rows::width;
 use crate::source::{FileSource, Progress, Source};
+use crate::tool::Tool;
 use crate::tuning;
 
 /// One of several selections, or the only one.
@@ -120,6 +122,19 @@ pub enum Op {
     /// Bytes in the place of the selection. With `true` they overwrite as
     /// many as they are, from its start.
     Put(Supply, bool),
+    /// The selection, or everything.
+    Format(Style),
+}
+
+/// How a text is laid out anew.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Style {
+    Json,
+    /// JSON on one line.
+    Small,
+    Xml,
+    /// By another program.
+    Tool(Tool),
 }
 
 /// Where bytes come from that may be very many.
@@ -992,6 +1007,207 @@ impl Number {
     }
 }
 
+impl Work<'_> {
+    /// Lays out a range anew. Where only blanks differ, only those are
+    /// edited, so that bookmarks and the caret stay where they are. Returns
+    /// what is selected then, and a note.
+    fn format(&mut self, sel: Sel, style: &Style) -> Done<(Option<Sel>, Option<String>)> {
+        let whole = sel.range().is_empty();
+        let range = if whole {
+            self.setup.start..self.len()
+        } else {
+            sel.range()
+        };
+        let most = tuning::get().most_formatted;
+        if range.end - range.start > most {
+            let most = most >> 20;
+            return Err(format!("Format takes up to {most} MB (most_formatted_mb)"));
+        }
+        let bytes = self.read(range.clone())?;
+        let mut old = String::with_capacity(bytes.len());
+        for (at, c, len) in self.chars(&bytes) {
+            if c == '\u{FFFD}'
+                && encode(self.setup.encoding, "\u{FFFD}").as_deref() != Ok(&bytes[at..at + len])
+            {
+                let place = range.start + at as u64;
+                return Err(format!("the bytes at offset {place} are no text"));
+            }
+            old.push(c);
+        }
+        let inner = old.trim_matches(blank);
+        if inner.is_empty() {
+            return Ok((None, None));
+        }
+        // A selection may start within a line; new lines begin as that does.
+        let mut base = String::new();
+        if !whole {
+            let line = self.line_start(range.start)?;
+            let head = self.read(line..range.start.min(line + 4096))?;
+            let head: String = self.chars(&head).map(|(_, c, _)| c).collect();
+            let all = head + &old;
+            base = all.chars().take_while(|&c| c == ' ' || c == '\t').collect();
+        }
+        let step = if self.setup.spaces {
+            " ".repeat(self.setup.tab)
+        } else {
+            "\t".into()
+        };
+        let line_break = self.setup.line_break;
+        let look = Look {
+            step: &step,
+            line_break,
+            base: &base,
+        };
+        let mut note = None;
+        let new = match style {
+            Style::Json => format::json(inner, look),
+            Style::Xml => format::xml(inner, look),
+            Style::Small => format::minify(inner).map(|(new, lost)| {
+                note = lost.then(|| "The comments were removed".into());
+                new
+            }),
+            Style::Tool(tool) => {
+                if !base.is_empty() || !whole && self.line_start(range.start)? != range.start {
+                    return Err("select whole lines that are not indented, or nothing".into());
+                }
+                let text = old.replace("\r\n", "\n").replace('\r', "\n");
+                let wait = std::time::Duration::from_millis(tuning::get().format_wait);
+                let new = tool.run(text, 4 * most, wait, self.text.progress)?;
+                let new = new.replace("\r\n", "\n");
+                let new = new.trim_matches(blank);
+                if new.is_empty() {
+                    return Err("nothing came back".into());
+                }
+                Ok(new.replace('\n', line_break))
+            }
+        };
+        let mut new = new.map_err(|why| match whole {
+            true => why,
+            false => format!("in the selection, {why}"),
+        })?;
+        // What is around it stays; at the end of a file only a line break.
+        let tail = &old[old.trim_end_matches(blank).len()..];
+        if whole {
+            if tail.contains(['\r', '\n']) || matches!(style, Style::Tool(_)) {
+                new.push_str(line_break);
+            }
+        } else {
+            let head = old.len() - old.trim_start_matches(blank).len();
+            new = format!("{}{new}{tail}", &old[..head]);
+        }
+        if let Some(edits) = self.blanks_between(&bytes, &new) {
+            for (place, text) in edits {
+                let text = self.bytes(&text)?;
+                self.edit(
+                    range.start + place.start as u64..range.start + place.end as u64,
+                    &text,
+                )?;
+            }
+            // At the end it stays behind the last character, not on a new line.
+            let last = whole && tail.is_empty() && sel.caret == range.end;
+            let text = new.trim_end_matches(blank);
+            let place = range.start + self.bytes(text)?.len() as u64;
+            return Ok((last.then(|| Sel::at(place)), note));
+        }
+        if matches!(style, Style::Json | Style::Xml) {
+            return Err("this would change more than blanks".into());
+        }
+        let sel = self.exchange(range, &bytes, &old, &new, (sel.caret, whole))?;
+        Ok((Some(sel), note))
+    }
+
+    /// The edits that make one text the other, if only blanks differ.
+    fn blanks_between(&self, bytes: &[u8], new: &str) -> Option<Vec<(Range<usize>, String)>> {
+        let mut old = self.chars(bytes).peekable();
+        let mut new = new.chars().peekable();
+        let (mut edits, mut at) = (Vec::new(), 0);
+        loop {
+            let start = at;
+            let (mut before, mut after) = (String::new(), String::new());
+            while let Some((_, c, len)) = old.next_if(|(_, c, _)| blank(*c)) {
+                before.push(c);
+                at += len;
+            }
+            while let Some(c) = new.next_if(|c| blank(*c)) {
+                after.push(c);
+            }
+            if before != after {
+                edits.push((start..at, after));
+            }
+            match (old.next(), new.next()) {
+                (None, None) => return Some(edits),
+                (Some((_, a, len)), Some(b)) if a == b => at += len,
+                _ => return None,
+            }
+        }
+    }
+
+    /// Puts a text in the place of another, from the first to the last
+    /// difference. The caret goes behind as many characters as before.
+    fn exchange(
+        &mut self,
+        range: Range<u64>,
+        bytes: &[u8],
+        old: &str,
+        new: &str,
+        (at, whole): (u64, bool),
+    ) -> Done<Sel> {
+        let same = |pair: &(char, char)| pair.0 == pair.1;
+        let first = old.chars().zip(new.chars()).take_while(same).count();
+        let most = old.chars().count().min(new.chars().count()) - first;
+        let backwards = old.chars().rev().zip(new.chars().rev());
+        let last = backwards.take(most).take_while(same).count();
+        let (count, total) = (old.chars().count(), new.chars().count());
+        // Counted, as an encoding can have two forms of a character.
+        let place = |n: usize| {
+            let found = self.chars(bytes).nth(n);
+            found.map_or(bytes.len(), |(at, ..)| at) as u64
+        };
+        let cut = range.start + place(first)..range.start + place(count - last);
+        let middle = total - last - first;
+        let part: String = new.chars().skip(first).take(middle).collect();
+        // The caret stays where nothing changed; else it goes by the characters.
+        let before = self.chars(bytes);
+        let before = before.take_while(|(place, ..)| range.start + (*place as u64) < at);
+        let (mut n, mut left) = (0, 0);
+        for (_, c, _) in before {
+            n += 1;
+            left += usize::from(!blank(c));
+        }
+        // A line break may have come or gone at the end.
+        let ends = [old, new].map(|text| text.trim_end_matches(blank));
+        let [before, after] = ends.map(|text| text.chars().count());
+        let backwards = ends[0].chars().rev().zip(ends[1].chars().rev());
+        let alike = backwards.take_while(same).count();
+        let to = if n <= first {
+            new.char_indices().nth(n)
+        } else if (before - alike..=before).contains(&n) {
+            new.char_indices().nth(after - (before - n))
+        } else {
+            new.char_indices().find(|(_, c)| {
+                if left == 0 {
+                    return true;
+                }
+                left -= usize::from(!blank(*c));
+                false
+            })
+        };
+        let to = to.map_or(new.len(), |(at, _)| at);
+        let length = |text: &str| self.bytes(text).map(|bytes| bytes.len() as u64);
+        let sel = match whole {
+            false => Sel {
+                anchor: range.start,
+                caret: range.start + length(new)?,
+                pad: 0,
+            },
+            true => Sel::at(range.start + length(&new[..to])?),
+        };
+        let part = self.bytes(&part)?;
+        self.edit(cut, &part)?;
+        Ok(sel)
+    }
+}
+
 /// The bytes as pieces of what was added.
 fn supply(snapshot: &Snapshot, from: &Supply, progress: &Progress) -> Done<Vec<Piece>> {
     const BLOCK: usize = 4 * 1024 * 1024;
@@ -1127,7 +1343,7 @@ pub fn run(
     // The lines that are touched, each once.
     let mut lines: Vec<Range<u64>> = Vec::new();
     // Not for bytes: a line of them can be as long as the file.
-    let needed = !matches!(op, Op::Replace { .. });
+    let needed = !matches!(op, Op::Replace { .. } | Op::Format(_));
     for sel in sels.iter().filter(|_| needed) {
         let range = work.lines_of(&sel.range())?;
         match lines.last_mut() {
@@ -1141,7 +1357,7 @@ pub fn run(
     } else {
         vec![everything.clone()]
     };
-    let mut keep = None;
+    let (mut keep, mut told_so) = (None, None);
     match op {
         Op::Case(case) => {
             if !some {
@@ -1406,6 +1622,14 @@ pub fn run(
             }
             work.count = count;
         }
+        Op::Format(style) => {
+            if sels.len() > 1 {
+                return Err("Format takes one selection".into());
+            }
+            let (sel, note) = work.format(sels[0], style)?;
+            keep = sel.map(|sel| vec![sel]);
+            told_so = note;
+        }
         // Done above.
         Op::Put(..) => {}
     }
@@ -1462,7 +1686,7 @@ pub fn run(
         edits,
         sels,
         count: work.count,
-        note,
+        note: note.or(told_so),
     })
 }
 
@@ -1657,6 +1881,56 @@ mod tests {
         );
         let away = Op::Block(false, "/*", "*/");
         does(away, "a < /* b */ >c", "a <  b  >c");
+    }
+
+    #[test]
+    fn json_is_laid_out() {
+        let json = || Op::Format(Style::Json);
+        does(
+            json(),
+            "{\"é\":1,|\"b\":2}",
+            "{\n\t\"é\": 1,\n\t|\"b\": 2\n}",
+        );
+        does(json(), "|\n [ ] \n\n", "|[]\n");
+        does(
+            json(),
+            "x\n  y = < {\"a\":1}\n>;",
+            "x\n  y = < {\n  \t\"a\": 1\n  }\n>;",
+        );
+
+        let small = || Op::Format(Style::Small);
+        does(small(), "{ \"a\" : [ 1,| 2 ] }\n", "{\"a\":[1,|2]}\n");
+        does(small(), "[ 1, // é\n 2 ]|\n", "[1,2]|\n");
+        let fails = |op: Op, text: &str| try_in(Encoding::Utf8, &op, text).unwrap_err();
+        assert_eq!(
+            fails(json(), "[1|"),
+            "line 1, column 3: a closing bracket is missing"
+        );
+        assert_eq!(
+            fails(json(), "x\n<[1>"),
+            "in the selection, line 1, column 3: a closing bracket is missing"
+        );
+        assert_eq!(fails(json(), "[|1|]"), "Format takes one selection");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_lays_out_a_text() {
+        // It keeps the lines with an x.
+        let config = std::env::temp_dir().join("none.json");
+        let op =
+            |line: &str| Op::Format(Style::Tool(Tool::parse(line, "text.ts", &config).unwrap()));
+        let some = || op("findstr x");
+        does(some(), "ax\nb\nc|x\ndx", "ax\nc|x\ndx\n");
+        does(some(), "ax\nxx|", "ax\nxx|\n");
+        does(some(), "a|x\nb\ncx\n", "a|x\ncx\n");
+        does(some(), "ax\nb|b\ncx\n", "ax\nc|x\n");
+        does(some(), "a\n<b\ncx\n>d", "a\n<cx\n>d");
+        let fails = |op: Op, text: &str| try_in(Encoding::Utf8, &op, text).unwrap_err();
+        let why = "select whole lines that are not indented, or nothing";
+        assert_eq!(fails(some(), "a<x>"), why);
+        assert_eq!(fails(some(), "a\n< x>"), why);
+        assert_eq!(fails(some(), "a|"), "findstr: it failed with the code 1");
     }
 
     #[test]

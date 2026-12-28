@@ -121,6 +121,25 @@ fn find(names: &[Vec<String>], name: &str) -> usize {
     names.iter().position(fits).unwrap_or(0)
 }
 
+/// The name of a file by which a program knows a text in this language. It is
+/// not that of the file, which could be anything, but may have its ending.
+/// `None` when there is no formatter.
+pub fn sample_name(language: usize, file: &str) -> Option<String> {
+    const NONE: [&str; 4] = ["Plain Text", "Batch", "Git Ignore", "PowerShell"];
+    // These have rules of their own.
+    const OWN: [&str; 9] = [
+        ".tsx", ".mts", ".cts", ".jsx", ".mjs", ".cjs", ".pyi", ".bash", ".zsh",
+    ];
+    let language = LANGUAGES.get(language)?;
+    if NONE.contains(&language.name) {
+        return None;
+    }
+    let file = file.to_ascii_lowercase();
+    let own = |name: &&&str| OWN.contains(*name) && file.ends_with(**name);
+    let ending = language.names.iter().find(own).or(language.names.first())?;
+    Some(format!("text{ending}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,6 +155,20 @@ mod tests {
         assert_eq!(name("RUN.CMD"), "Batch");
         assert_eq!(name("notes.txt"), "Plain Text");
         assert_eq!(name("new 1"), "Plain Text");
+    }
+
+    #[test]
+    fn a_formatter_gets_a_name_that_it_knows() {
+        let name = |language, file| {
+            let place = LANGUAGES.iter().position(|one| one.name == language);
+            sample_name(place.unwrap(), file).unwrap_or_default()
+        };
+        assert_eq!(name("TypeScript", "--A.TSX"), "text.tsx");
+        assert_eq!(name("TypeScript", "new 1"), "text.ts");
+        assert_eq!(name("INI", "a.conf"), "text.ini");
+        assert_eq!(name("Python", "a.pyw"), "text.py");
+        assert_eq!(name("EditorConfig", ".editorconfig"), "text.editorconfig");
+        assert_eq!(name("PowerShell", "a.ps1"), "");
     }
 
     #[test]

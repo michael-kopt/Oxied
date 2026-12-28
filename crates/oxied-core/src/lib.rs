@@ -15,6 +15,7 @@ pub mod document;
 pub mod editor;
 pub mod encoding;
 pub mod find;
+pub mod format;
 pub mod hex;
 pub mod highlight;
 pub mod icon_kind;
@@ -39,6 +40,7 @@ pub mod syntax;
 pub mod tabs;
 pub mod text;
 pub mod theme;
+pub mod tool;
 pub mod tuning;
 
 /// Product name shown in window titles and dialogs.

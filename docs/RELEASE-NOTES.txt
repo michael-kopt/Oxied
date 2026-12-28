@@ -1,3 +1,12 @@
+OXIED 1.3.0
+
+- Format (Alt+Shift+F) lays out the selection or the whole text. Oxied does it
+  itself for JSON and XML, and there changes only blanks
+- For EditorConfig, INI, JavaScript, Lua, Markdown, Python, shell scripts, SQL,
+  TOML, TypeScript and YAML it uses dprint, if you install that; see FORMATTING
+  in README.txt
+- Minify JSON puts JSON on one line
+
 OXIED 1.2.0
 
 - Colors for Batch, JavaScript, Lua, Python, SQL and TypeScript. Values in

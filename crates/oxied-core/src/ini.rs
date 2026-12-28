@@ -151,6 +151,12 @@ fn main_items() -> Vec<Item> {
             "",
             "The code page that ANSI means, such as 1251; without it that of Windows",
         ),
+        Item::new(
+            editing,
+            "format_command",
+            crate::tool::USUAL,
+            "The program for Format, except for JSON and XML; {config} is dprint.json beside ox.exe",
+        ),
         on(
             files,
             "auto_reload",

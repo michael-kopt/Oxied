@@ -446,7 +446,11 @@ With 1.2.0:
 
 - [x] Colors for Batch, JavaScript, Lua, Python, SQL and TypeScript, and their comments in the comment commands. Values in f-strings and templates are told from the text around them.
 
-All 23 suites pass in the virtual machine with these, 684 checks, with 200 unit tests and the package. The speed was not measured again.
+With 1.3.0:
+
+- [x] Format: JSON and XML by Oxied itself, without a new library, where only blanks may change; eleven other languages by dprint, which is not part of the package. It gets the text as its input and a made-up name, and never the settings in the folder of a file. Its plugins run in its sandbox, with fixed versions and checksums in `dprint.json`.
+
+All 24 suites pass in the virtual machine with these, 723 checks, with 214 unit tests and the package. The speed was not measured again.
 
 ## 4. Native macOS release — M8
 

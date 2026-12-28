@@ -41,6 +41,8 @@ pub const COMMENT_REMOVE: u16 = 462;
 pub const BLOCK_ADD: u16 = 463;
 pub const BLOCK_REMOVE: u16 = 464;
 pub const COMPLETE: u16 = 465;
+pub const FORMAT: u16 = 466;
+pub const MINIFY: u16 = 467;
 pub const TRIM_END: u16 = 470;
 pub const TRIM_START: u16 = 471;
 pub const TRIM_BOTH: u16 = 472;
@@ -156,6 +158,8 @@ const KEYS: &[(u16, &str, &str)] = &[
     (BLOCK_ADD, "block_comment", "Ctrl+Shift+Q"),
     (BLOCK_REMOVE, "block_uncomment", ""),
     (COMPLETE, "complete_word", "Ctrl+Enter"),
+    (FORMAT, "format", "Alt+Shift+F"),
+    (MINIFY, "minify_json", ""),
     (TRIM_END, "trim_trailing", ""),
     (TRIM_BOTH, "trim_both", ""),
     (TO_SPACES, "tabs_to_spaces", ""),
@@ -437,6 +441,9 @@ const TEXT: &[Entry] = &[
             Do(TO_TABS_LEADING, "Space to TAB (Lea&ding)"),
         ],
     ),
+    Line,
+    Do(FORMAT, "&Format"),
+    Do(MINIFY, "&Minify JSON"),
     Line,
     Do(COMPLETE, "&Word Completion"),
     Do(CHARACTERS, "Character &Panel"),

@@ -38,6 +38,7 @@ Ctrl+Alt+U          Sentence case
 Ctrl+Q              Comment or uncomment the line
 Ctrl+K              Comment; with Shift uncomment
 Ctrl+Shift+Q        Block comment
+Alt+Shift+F         Format the selection or the whole text
 Ctrl+Enter          Complete the word
 Ctrl+Shift+V        Paste as plain text
 Ctrl+Shift+H        Clipboard history

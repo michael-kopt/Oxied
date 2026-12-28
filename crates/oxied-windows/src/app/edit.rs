@@ -4,8 +4,9 @@ use std::collections::VecDeque;
 
 use oxied_core::editor::{Clip, Job};
 use oxied_core::find::Finder;
-use oxied_core::languages::LANGUAGES;
-use oxied_core::ops::{Case, Comment, Fill, Op, Sort, Trim};
+use oxied_core::languages::{LANGUAGES, sample_name};
+use oxied_core::ops::{Case, Comment, Fill, Op, Sort, Style, Trim};
+use oxied_core::tool::{self, Tool};
 use oxied_core::tuning;
 use windows::Win32::Foundation::{POINT, SYSTEMTIME};
 use windows::Win32::Globalization::{
@@ -215,6 +216,44 @@ fn operation(id: u16, language: usize) -> std::result::Result<Option<Op>, String
 }
 
 impl App {
+    /// How a text in this language is laid out anew.
+    fn style(&self, id: u16, language: usize) -> std::result::Result<Style, String> {
+        let name = LANGUAGES[language.min(LANGUAGES.len() - 1)].name;
+        let title = self
+            .tabs
+            .borrow()
+            .active()
+            .map_or(String::new(), |tab| tab.title());
+        let ending = title.to_ascii_lowercase();
+        if id == MINIFY {
+            return match name {
+                "JSON" => Ok(Style::Small),
+                _ => Err("This is not JSON; see the Language menu".into()),
+            };
+        }
+        match name {
+            "JSON" => return Ok(Style::Json),
+            "XML" if ending.ends_with(".html") || ending.ends_with(".htm") => {
+                return Err("There is no formatter for HTML".into());
+            }
+            "XML" => return Ok(Style::Xml),
+            "Plain Text" => return Err("Choose a language in the Language menu first".into()),
+            _ => {}
+        }
+        let sample = sample_name(language, &title);
+        let sample = sample.ok_or_else(|| format!("There is no formatter for {name}"))?;
+        let settings = self.settings.borrow();
+        let line = settings.find("format_command").unwrap_or(tool::USUAL);
+        let config = std::env::current_exe().map_err(|error| error.to_string())?;
+        let config = config.with_file_name("dprint.json");
+        if line.contains("{config}") && !config.exists() {
+            return Err(format!("{} is missing", config.display()));
+        }
+        let tool = Tool::parse(line, &sample, &config);
+        tool.map(Style::Tool)
+            .ok_or_else(|| "format_command in ox.ini is empty".into())
+    }
+
     pub(super) fn note(&self, text: &str) {
         if let Some(editor) = self.editor() {
             editor.borrow_mut().tell(text);
@@ -237,6 +276,13 @@ impl App {
             return true;
         };
         let language = editor.borrow().language();
+        if id == FORMAT || id == MINIFY {
+            match self.style(id, language) {
+                Ok(style) => self.start_job(Job::Op(Arc::new(Op::Format(style)), false)),
+                Err(why) => self.note(&why),
+            }
+            return true;
+        }
         match operation(id, language) {
             Ok(Some(op)) => {
                 self.start_job(Job::Op(Arc::new(op), false));

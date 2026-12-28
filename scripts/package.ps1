@@ -25,6 +25,7 @@ try {
     if ($bytes -match '(?i)(vcruntime|msvcp)\d+\w*\.dll|api-ms-win-crt-') { throw "ox.exe needs $($Matches[0])" }
 
     Copy-Item 'docs\README.txt', 'docs\SHORTCUTS.txt', 'docs\RELEASE-NOTES.txt' $stage
+    Copy-Item 'crates\oxied-windows\assets\dprint.json' $stage
     Copy-Item 'LICENSE-MIT' "$stage\LICENSE-MIT.txt"
     Copy-Item 'LICENSE-APACHE' "$stage\LICENSE-APACHE.txt"
     # So do the licenses of Rust's own library and of the packages.

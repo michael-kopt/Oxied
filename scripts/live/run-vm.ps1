@@ -36,6 +36,13 @@ if ('unit' -in $Names) {
     Compress-Archive $tests "$local\unit.zip"; $more += , @("$local\unit.zip", "$there\unit.zip")
 }
 if ($Against) { $more += , @((Resolve-Path $Against).Path, "$there\against.exe") }
+# The suite format also runs the real dprint, if these are here: its program and
+# the plugins that assets\dprint.json names, as they were downloaded.
+$dprint = @(Get-ChildItem "$LocalRoot\dprint" -File -Include dprint.exe, *.wasm -Recurse -ErrorAction Ignore)
+if ('format' -in $Names -and $dprint) {
+    Compress-Archive (@($dprint.FullName) + (Resolve-Path "$PSScriptRoot\..\..\crates\oxied-windows\assets\dprint.json").Path) "$local\dprint.zip"
+    $more += , @("$local\dprint.zip", "$there\dprint.zip")
+}
 if ('clean' -in $Names) { $more += , @((Get-ChildItem "$PSScriptRoot\..\..\dist\ox-*.zip" | Sort-Object LastWriteTime | Select-Object -Last 1).FullName, "$there\package.zip") }
 $go = @"
 `$there='$there'; `$out="`$there\out\$id"; [void][IO.Directory]::CreateDirectory(`$out)

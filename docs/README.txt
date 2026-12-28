@@ -73,6 +73,34 @@ Ctrl+Enter completes a word from others near the caret.
 
 Read-Only locks one tab. It does not change the file.
 
+FORMATTING
+
+Text > Format or Alt+Shift+F lays out the selection, or the whole text if
+nothing is selected, by the rules of the language in the Language menu. Ctrl+Z
+takes it back at once. If something is wrong with the text, nothing changes,
+and the status bar tells where.
+
+Oxied does this itself for JSON and XML and only changes blanks between their
+parts. Indents are those of the settings. Comments stay, and so does XML with
+text beside its tags. Lists of plain values stay on one line if they fit. HTML
+is refused, because there blanks can be seen. Minify JSON puts JSON on one line,
+without its comments.
+
+For EditorConfig, INI, JavaScript, Lua, Markdown, Python, shell scripts, SQL,
+TOML, TypeScript and YAML it needs dprint, a free program that Oxied does not
+bring: https://dprint.dev. Install it, or put dprint.exe beside ox.exe. The
+first time, dprint downloads its plugins, which can take a minute; after that it
+needs no network. Which plugins and which rules it uses is in dprint.json beside
+ox.exe. Settings in the folder of your file are never used. A selection has to
+be whole lines without an indent. Esc stops it.
+
+The line format_command in ox.ini can name another program. It gets the text
+as its input and gives back the new one, both in UTF-8. In that line {name} is a
+name like text.py, and {config} is dprint.json.
+
+There is no formatter for Batch, Git Ignore and PowerShell. Format takes up to
+64 MB.
+
 What you copy in Oxied is kept until the program ends: up to 30 copies and
 16 MB, never in a file. Ctrl+Shift+H or Edit > Clipboard History shows them;
 Enter or a double click pastes one. The settings can switch that off, which

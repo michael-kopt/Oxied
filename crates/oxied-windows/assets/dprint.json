@@ -1,0 +1,16 @@
+// What dprint does for Format in Oxied. The versions are fixed, and dprint
+// checks each plugin against the checksum after the @.
+{
+  "newLineKind": "lf",
+  "plugins": [
+    "https://plugins.dprint.dev/typescript-0.104.2.wasm@45cd55a244f809567d6de29ffb36254fbe07099fbb57ef549dbe0f8dd631401e",
+    "https://plugins.dprint.dev/markdown-0.31.1.wasm@6025e8b44d529ab34bbdaa6763d817920b516106c9ec99ded2b647bf3ff87f53",
+    "https://plugins.dprint.dev/toml-0.11.3.wasm@7dc6be89a3ecdce3297c95d0ef49e5776426e092a73dc4669e225e60c2683510",
+    "https://plugins.dprint.dev/g-plane/pretty_yaml-v0.6.0.wasm@40a2fdda7040317eb1b23520f3a00769a5571eedb049c4ca9175c1b9eeba01ae",
+    "https://plugins.dprint.dev/ruff-0.12.8.wasm@8db111ce092a30047d7673d8278b0c5e0775db15e944d691b4429b2cf6c8dc06",
+    "https://plugins.dprint.dev/sql-0.6.3.wasm@f0c5c0724bf8aac04354e5d03ee88a0ede52918e32ec752668acb51b6458e106",
+    "https://plugins.dprint.dev/ini-0.2.0.wasm@fa8751ed62813d606169d026eb07537b38a4dbfbac82d113d0fe14ee5f3a47e0",
+    "https://plugins.dprint.dev/shfmt-0.4.0.wasm@15e386fc6fcf25d9a9d357d97b3ef51820038ada279158fbf5045de5016dd558",
+    "https://plugins.dprint.dev/stylua-0.4.0.wasm@adbbb43e42e24bf6ec4a18243b43a5170e95d6f179d5d432c3fc6e4b452c3b42"
+  ]
+}

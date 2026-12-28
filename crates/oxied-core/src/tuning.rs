@@ -77,6 +77,8 @@ tuning! {
         completion_words "completion_words": usize = 24, 1, 100, 1, "Most words that are offered";
         most_selections "most_selections": usize = 20_000, 1, 1_000_000, 1, "Most rows of a rectangle, and selections";
         most_sorted "most_sorted_mb": u64 = 512, 1, 65_536, MB, "Most text that is sorted at once";
+        most_formatted "most_formatted_mb": u64 = 64, 1, 1024, MB, "Most text that Format takes";
+        format_wait "format_wait_ms": u64 = 60_000, 100, 3_600_000, 1, "How long it waits for the program in format_command";
         edit_block "edit_block_kb": u64 = 4096, 64, 65_536, KB, "Commands for text read parts of this size";
         convert_block "convert_block_kb": usize = 1024, 64, 65_536, KB, "The same for converting";
         convert_told "convert_told": usize = 10, 1, 1000, 1, "Characters that cannot be converted, of which the place is told";
